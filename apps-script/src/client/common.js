@@ -137,6 +137,9 @@ function fmtDuration(sec) {
 }
 const isRtl = (lang) => ['he', 'ar'].includes(String(lang || '').slice(0, 2));
 const LETTERS = 'ABCDEFGHIJKL';
+// A text item is a reading passage if the teacher said so, or, if they
+// didn't choose, when it's long. Passages get split screen.
+const isPassage = (q) => q.type === 'section' && (typeof q.passage === 'boolean' ? q.passage : String(q.prompt || '').length >= 400);
 // Multiple choice may have one correct option (a number) or several (an array).
 const asList = (v) => (Array.isArray(v) ? v : v === undefined || v === null || v === '' ? [] : [v]);
 const optionText = (q, list) => asList(list).map((i) => `${LETTERS[i]}. ${q.options[i]}`).join(' · ');

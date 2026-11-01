@@ -37,7 +37,7 @@ App.take = function take(testId, { preview = false, view = {} } = {}) {
   // Called by the router when the teacher leaves a preview (or a student
   // goes back from the start screen).
   state.dispose = () => {
-    document.querySelectorAll('.selection-read').forEach((b) => b.remove());
+    document.querySelectorAll('.selection-tools').forEach((b) => b.remove());
     state.finished = true;
     intervals.forEach(clearInterval);
     clearInterval(lockPoll);
@@ -118,6 +118,33 @@ App.take = function take(testId, { preview = false, view = {} } = {}) {
   }
 
   // --------------------------------------------------------------- lockdown
+
+  const squash = (t) => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const inTest = (node) => {
+    const el = node && (node.nodeType === 1 ? node : node.parentElement);
+    return !!(el && el.closest && el.closest('main.test'));
+  };
+  const copied = new Set();
+  const rememberCopy = (t) => copied.add(squash(t));
+  // The text being copied if it's from the test (page text or an answer box),
+  // '' if nothing is selected, null if it's from somewhere else.
+  function selectedTestText() {
+    const a = document.activeElement;
+    if (a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && inTest(a)) return a.value.slice(a.selectionStart || 0, a.selectionEnd || 0);
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return '';
+    return inTest(sel.anchorNode) && inTest(sel.focusNode) ? sel.toString() : null;
+  }
+  // Pasted text counts as "from the test" if the student copied it here, or it
+  // appears in the test's own text or in their answers.
+  function fromThisTest(text) {
+    const t = squash(text);
+    if (!t || copied.has(t)) return true;
+    const main = document.querySelector('main.test');
+    if (!main) return false;
+    const answers = [...main.querySelectorAll('input, textarea')].map((x) => x.value).join(' ');
+    return squash(`${main.innerText} ${answers}`).includes(t);
+  }
 
   const settings = () => state.test.settings;
   const wantsFullscreen = () => EXAM && settings().requireFullscreen && !state.fsUnavailable;
@@ -202,21 +229,34 @@ App.take = function take(testId, { preview = false, view = {} } = {}) {
       showFullscreenGate();
     });
 
+    // Copy and paste work inside the test (quoting the passage in an answer,
+    // moving text between answers). Pasting text that isn't from the test is
+    // blocked and logged: that's how an answer from elsewhere would come in.
     const blockOn = () => !state.finished && settings().blockCopyPaste;
     for (const ev of ['copy', 'cut'])
       document.addEventListener(ev, (e) => {
         if (!blockOn()) return;
-        e.preventDefault();
-        report('copy_blocked');
+        const text = selectedTestText();
+        if (text === null) {
+          e.preventDefault();
+          report('copy_blocked');
+        } else if (text) rememberCopy(text);
       });
     document.addEventListener('paste', (e) => {
       if (!blockOn()) return;
+      const text = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+      if (fromThisTest(text)) return;
       e.preventDefault();
-      report('paste_blocked');
-      toast('Pasting is turned off during the test.');
+      report('paste_blocked', text.slice(0, 80));
+      toast('You can only paste text you copied from this test.');
     });
-    document.addEventListener('drop', (e) => blockOn() && e.preventDefault());
-    document.addEventListener('contextmenu', (e) => blockOn() && e.preventDefault());
+    document.addEventListener('drop', (e) => {
+      if (!blockOn()) return;
+      const text = (e.dataTransfer && e.dataTransfer.getData('text/plain')) || '';
+      if (!fromThisTest(text)) e.preventDefault();
+    });
+    // Right-click works on the test itself (for Copy and Paste), not elsewhere.
+    document.addEventListener('contextmenu', (e) => blockOn() && !inTest(e.target) && e.preventDefault());
     document.addEventListener('keydown', (e) => {
       if (state.finished) return;
       const mod = e.ctrlKey || e.metaKey;
@@ -724,27 +764,64 @@ App.take = function take(testId, { preview = false, view = {} } = {}) {
           return card;
         })()
       : null;
-    clear(
-      app,
-      previewBar(),
-      h(
-        'header',
-        { class: 'test-bar' },
-        h('div', { class: 'row tight' }, timerEl, progressEl),
-        h('div', { class: 'row tight' }, saveEl, speedControl(), textSizeControls(), h('button', { class: 'btn btn-primary', type: 'button', onclick: confirmSubmit }, 'Submit')),
-      ),
-      h(
-        'main',
-        { class: 'test', dir: isRtl(t.language) ? 'rtl' : 'ltr', lang: t.language },
-        h('div', { class: 'test-title' }, h('h1', { text: t.title })),
-        instructions,
-        t.questions.map((q) => questionCard(q, q.type === 'section' ? null : ++n)),
-        h('div', { class: 'submit-row' }, h('button', { class: 'btn btn-primary btn-big', type: 'button', onclick: confirmSubmit }, PREVIEW ? 'Submit (preview)' : 'Submit test')),
-      ),
+    // A reading passage and the questions after it (up to the next text item)
+    // form a group. In split screen the passage stays on the left while its
+    // questions scroll on the right; otherwise the group reads top to bottom.
+    const body = [];
+    let group = null;
+    for (const q of t.questions) {
+      const card = questionCard(q, q.type === 'section' ? null : ++n);
+      if (q.type === 'section') group = null;
+      if (isPassage(q)) {
+        const questions = h('div', { class: 'split-questions' });
+        group = questions;
+        body.push(h('div', { class: 'split-group' }, h('div', { class: 'split-passage' }, card), questions));
+      } else if (group) group.append(card);
+      else body.push(card);
+    }
+    const hasPassages = t.questions.some(isPassage);
+    const main = h(
+      'main',
+      { class: 'test', dir: isRtl(t.language) ? 'rtl' : 'ltr', lang: t.language },
+      h('div', { class: 'test-title' }, h('h1', { text: t.title })),
+      instructions,
+      body,
+      h('div', { class: 'submit-row' }, h('button', { class: 'btn btn-primary btn-big', type: 'button', onclick: confirmSubmit }, PREVIEW ? 'Submit (preview)' : 'Submit test')),
     );
+    const bar = h(
+      'header',
+      { class: 'test-bar' },
+      h('div', { class: 'row tight' }, timerEl, progressEl),
+      h('div', { class: 'row tight' }, saveEl, hasPassages ? splitToggle(main) : null, speedControl(), textSizeControls(), h('button', { class: 'btn btn-primary', type: 'button', onclick: confirmSubmit }, 'Submit')),
+    );
+    clear(app, previewBar(), bar, main);
+    // The passage sticks just below the bar, whatever height the bar wraps to.
+    const setBar = () => document.documentElement.style.setProperty('--bar-h', `${bar.offsetHeight}px`);
+    setBar();
+    window.addEventListener('resize', setBar);
     updateProgress();
     tick();
-    installSelectionReader();
+    installSelectionTools();
+  }
+
+  // Split screen on/off, remembered on this computer. On by default.
+  function splitToggle(main) {
+    let on = true;
+    try {
+      on = localStorage.getItem('split') !== 'off';
+    } catch (e) {}
+    const btn = h('button', { class: 'btn btn-ghost', type: 'button', 'aria-pressed': String(on), title: 'Keep the reading passage beside the questions' });
+    const apply = () => {
+      main.classList.toggle('split-on', on);
+      btn.setAttribute('aria-pressed', String(on));
+      btn.textContent = on ? '▥ Split screen: on' : '▥ Split screen: off';
+      try {
+        localStorage.setItem('split', on ? 'on' : 'off');
+      } catch (e) {}
+    };
+    btn.addEventListener('click', () => ((on = !on), apply()));
+    apply();
+    return btn;
   }
 
   // ------------------------------------------------------- read a selection
@@ -752,18 +829,22 @@ App.take = function take(testId, { preview = false, view = {} } = {}) {
   // sentence of the passage, one option) and hear just that part, instead of
   // the whole item from the top. Uses the device voice.
 
-  let selectionReaderOn = false;
-  function installSelectionReader() {
-    if (selectionReaderOn || !state.acc.readAloud || !ttsSupported) return;
-    selectionReaderOn = true;
-    const btn = h('button', { class: 'btn btn-primary selection-read', type: 'button', hidden: true, 'aria-label': 'Read the highlighted text aloud' }, '🔊 Read this');
-    document.body.append(btn);
+  let selectionToolsOn = false;
+  function installSelectionTools() {
+    if (selectionToolsOn) return;
+    selectionToolsOn = true;
+    const canRead = state.acc.readAloud && ttsSupported;
+    const read = canRead ? h('button', { class: 'btn btn-primary selection-read', type: 'button', 'aria-label': 'Read the highlighted text aloud' }, '🔊 Read this') : null;
+    const copy = h('button', { class: 'btn selection-copy', type: 'button', 'aria-label': 'Copy the highlighted text' }, '📋 Copy');
+    const bar = h('div', { class: 'selection-tools', hidden: true }, read, copy);
+    document.body.append(bar);
     let text = '';
+    const reading = () => read && read.dataset.reading === '1';
     const hide = () => {
-      if (!reader?.speaking || btn.dataset.reading !== '1') btn.hidden = true;
+      if (!reading()) bar.hidden = true;
     };
     const place = () => {
-      if (state.finished) return (btn.hidden = true);
+      if (state.finished) return (bar.hidden = true);
       const sel = window.getSelection();
       const picked = sel && !sel.isCollapsed ? sel.toString().replace(/\s+/g, ' ').trim() : '';
       const where = picked && sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
@@ -772,33 +853,43 @@ App.take = function take(testId, { preview = false, view = {} } = {}) {
       text = picked.slice(0, 3000);
       const r = sel.getRangeAt(0).getBoundingClientRect();
       if (!r.width && !r.height) return hide();
-      btn.hidden = false;
-      const top = r.bottom + 8 + btn.offsetHeight > window.innerHeight ? r.top - btn.offsetHeight - 8 : r.bottom + 8;
-      btn.style.top = `${Math.max(8, top)}px`;
-      btn.style.left = `${Math.min(window.innerWidth - btn.offsetWidth - 8, Math.max(8, r.left + r.width / 2 - btn.offsetWidth / 2))}px`;
+      bar.hidden = false;
+      const top = r.bottom + 8 + bar.offsetHeight > window.innerHeight ? r.top - bar.offsetHeight - 8 : r.bottom + 8;
+      bar.style.top = `${Math.max(8, top)}px`;
+      bar.style.left = `${Math.min(window.innerWidth - bar.offsetWidth - 8, Math.max(8, r.left + r.width / 2 - bar.offsetWidth / 2))}px`;
     };
-    // Keep the selection when the button is pressed.
-    btn.addEventListener('pointerdown', (e) => e.preventDefault());
-    btn.addEventListener('click', () => {
-      if (btn.dataset.reading === '1') return reader.stop();
-      reader.speak(text, {
-        onStart: () => {
-          btn.dataset.reading = '1';
-          btn.textContent = '⏹ Stop';
-        },
-        onEnd: () => {
-          btn.dataset.reading = '';
-          btn.textContent = '🔊 Read this';
-          place();
-        },
+    // Keep the selection when a button is pressed.
+    bar.addEventListener('pointerdown', (e) => e.preventDefault());
+    if (read)
+      read.addEventListener('click', () => {
+        if (reading()) return reader.stop();
+        reader.speak(text, {
+          onStart: () => {
+            read.dataset.reading = '1';
+            read.textContent = '⏹ Stop';
+          },
+          onEnd: () => {
+            read.dataset.reading = '';
+            read.textContent = '🔊 Read this';
+            place();
+          },
+        });
       });
+    copy.addEventListener('click', () => {
+      rememberCopy(text);
+      let ok = false;
+      try {
+        ok = document.execCommand('copy');
+      } catch (e) {}
+      toast(ok ? 'Copied. Click in your answer and press Ctrl+V to paste.' : 'Press Ctrl+C to copy.', ok ? 'ok' : 'warn');
     });
     let timer = null;
     document.addEventListener('selectionchange', () => {
       clearTimeout(timer);
       timer = setTimeout(place, 250);
     });
-    window.addEventListener('scroll', () => btn.dataset.reading !== '1' && (btn.hidden = true), { passive: true });
+    // Any scrolling (the page or the passage pane) moves the text away.
+    document.addEventListener('scroll', () => !reading() && (bar.hidden = true), { passive: true, capture: true });
   }
 
   // ------------------------------------------------------------- submitting
@@ -843,7 +934,7 @@ App.take = function take(testId, { preview = false, view = {} } = {}) {
     closeRecorder();
     navigator.keyboard?.unlock?.();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    document.querySelectorAll('.overlay, dialog, .selection-read').forEach((d) => d.remove());
+    document.querySelectorAll('.overlay, dialog, .selection-tools').forEach((d) => d.remove());
     clear(
       app,
       previewBar(),
@@ -914,7 +1005,7 @@ App.take = function take(testId, { preview = false, view = {} } = {}) {
       'Leaving the test (another tab, another window or app) is recorded and your teacher sees it.',
       s.maxViolations && s.onLimit === 'lock' ? `If you leave ${s.maxViolations} times, the test is paused until your teacher unlocks it.` : null,
       s.maxViolations && s.onLimit === 'submit' ? `If you leave ${s.maxViolations} times, the test is submitted automatically.` : null,
-      s.blockCopyPaste ? 'Copy and paste are turned off.' : null,
+      s.blockCopyPaste ? 'You can copy text from the test into your answers. Text from outside the test can’t be pasted.' : null,
       state.acc.readAloud ? 'You can press 🔊 Listen on any question to hear it, or highlight part of the text with the mouse and press 🔊 Read this to hear just that part.' : null,
       state.acc.voiceAnswers ? 'You can answer out loud with 🎤. A small recorder window opens; allow the microphone the first time. Using it does not count as leaving the test.' : null,
     ].filter(Boolean);

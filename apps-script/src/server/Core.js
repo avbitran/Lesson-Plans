@@ -67,7 +67,12 @@ function normalizeTest(input) {
     if (!id || seen.has(id)) id = `q${i + 1}_${Math.random().toString(36).slice(2, 7)}`;
     seen.add(id);
     const out = { id, type, title: str(q.title, 300), prompt: str(q.prompt, 20000) };
-    if (type === 'section') return out;
+    if (type === 'section') {
+      // Reading passage: in split screen it stays beside its questions.
+      // Not set = decided by length (see isPassage in the test page).
+      if (typeof q.passage === 'boolean') out.passage = q.passage;
+      return out;
+    }
     out.points = num(q.points, 0, 1000, 1);
     if (type === 'mc') {
       const options = (Array.isArray(q.options) ? q.options : []).map((o) => str(o, 1000)).filter((o) => o.trim());

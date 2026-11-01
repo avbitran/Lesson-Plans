@@ -327,9 +327,12 @@ async function editorPage(id) {
     const pointsRow = (hint) =>
       h('div', { class: 'row' }, field('Points', bind(q, 'points', h('input', { type: 'number', min: 0, step: 0.5, value: q.points, class: 'narrow-input' }), Number), hint));
     if (q.type === 'section') {
+      const passageBox = h('input', { type: 'checkbox', checked: isPassage(q) });
+      passageBox.addEventListener('change', () => ((q.passage = passageBox.checked), touch()));
       body.append(
         field('Heading (optional)', bind(q, 'title', h('input', { value: q.title }))),
         field('Text students read (instructions, a story, a passage…)', bind(q, 'prompt', h('textarea', { rows: 5, value: q.prompt }))),
+        h('label', { class: 'check' }, passageBox, 'Reading passage: in split screen, keep it beside the questions that follow it (until the next text item)'),
       );
     } else if (q.type === 'blanks') {
       const count = h('small', { class: 'muted' });
@@ -765,7 +768,7 @@ async function editorPage(id) {
         'div',
         { class: 'checks' },
         h('label', { class: 'check' }, bind(s, 'requireFullscreen', h('input', { type: 'checkbox', checked: s.requireFullscreen })), 'Require full screen'),
-        h('label', { class: 'check' }, bind(s, 'blockCopyPaste', h('input', { type: 'checkbox', checked: s.blockCopyPaste })), 'Block copy, paste and right-click'),
+        h('label', { class: 'check' }, bind(s, 'blockCopyPaste', h('input', { type: 'checkbox', checked: s.blockCopyPaste })), 'Copy and paste only inside the test (students can quote the text in their answers, but pasting from outside is blocked and logged)'),
         h('label', { class: 'check' }, bind(s, 'readAloudForAll', h('input', { type: 'checkbox', checked: s.readAloudForAll })), 'Read-aloud for every student (otherwise only students you turn it on for)'),
         h('label', { class: 'check' }, bind(s, 'recordingForAll', h('input', { type: 'checkbox', checked: s.recordingForAll })), 'Voice answers for every student (otherwise only students you turn it on for)'),
       ),
@@ -943,8 +946,8 @@ const EVENT_LABEL = {
   returned: 'Came back',
   fullscreen_exit: 'Left full screen',
   fullscreen_refused: 'Full screen is not available (test continued without it)',
-  paste_blocked: 'Tried to paste',
-  copy_blocked: 'Tried to copy',
+  paste_blocked: 'Tried to paste text from outside the test',
+  copy_blocked: 'Tried to copy something outside the test',
   shortcut_blocked: 'Pressed a blocked shortcut',
   reopened: 'Opened the test in another window/device',
   recorder_opened: 'Opened the voice recorder',

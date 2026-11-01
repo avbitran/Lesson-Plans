@@ -326,9 +326,10 @@ select.blank-input { width: auto; border: 1px solid var(--line); border-radius: 
 
 .backup-list { margin: .4rem 0 0; padding-inline-start: 1.2rem; line-height: 1.7; }
 
-/* Floating "read the highlighted text" button */
-.selection-read { position: fixed; z-index: 40; box-shadow: 0 4px 14px rgb(0 0 0 / 25%); font-size: 1rem; }
-.selection-read[hidden] { display: none; }
+/* Floating buttons for highlighted text: read aloud, copy */
+.selection-tools { position: fixed; z-index: 40; display: flex; gap: .4rem; }
+.selection-tools .btn { box-shadow: 0 4px 14px rgb(0 0 0 / 25%); font-size: 1rem; }
+.selection-tools[hidden] { display: none; }
 
 /* Loading feedback: a bar along the top and a spinner on the pressed control */
 html.is-loading body::before {
@@ -352,3 +353,15 @@ html.is-loading, html.is-loading * { cursor: progress; }
 .btn.small { padding: .1rem .4rem; font-size: .8rem; }
 .heading-email { font-size: .55em; font-weight: 400; }
 .share-picks { display: flex; flex-direction: column; gap: .3rem; margin-inline-start: 1.6rem; max-height: 40vh; overflow: auto; }
+
+/* Split screen: a reading passage beside its questions */
+.split-group { margin-bottom: 1em; }
+.test.split-on { max-width: 1500px; }
+@media (min-width: 900px) {
+  .test.split-on .split-group { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.2em; align-items: start; }
+  .test.split-on .split-passage {
+    position: sticky; top: calc(var(--bar-h, 60px) + .6em);
+    max-height: calc(100vh - var(--bar-h, 60px) - 1.2em); overflow: auto;
+  }
+  .test.split-on .split-passage > .q { margin-bottom: 0; }
+}
