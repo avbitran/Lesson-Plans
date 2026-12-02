@@ -1,0 +1,1275 @@
+// COBE Practice — app screens and routing.
+(function () {
+  'use strict';
+
+  const C = window.COBE;
+  const cfg = window.COBE_CONFIG || {};
+  const LIVE = !!(cfg.supabaseUrl && cfg.supabaseAnonKey);
+  let api = null;
+
+  const root = document.getElementById('app');
+  let cleanup = []; // functions to run when leaving a screen
+
+  // ---------------------------------------------------------------------------
+  // Small DOM helpers
+  // ---------------------------------------------------------------------------
+
+  function h(tag, attrs, ...children) {
+    const el = document.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v == null || v === false) continue;
+        if (k === 'class') el.className = v;
+        else if (k === 'text') el.textContent = v;
+        else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+        else if (k === 'value') el.value = v;
+        else if (v === true) el.setAttribute(k, '');
+        else el.setAttribute(k, v);
+      }
+    }
+    for (const c of children.flat(Infinity)) {
+      if (c == null || c === false) continue;
+      el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return el;
+  }
+
+  function mount(...nodes) {
+    root.replaceChildren(...nodes);
+    window.scrollTo(0, 0);
+    const first = root.querySelector('[autofocus]');
+    if (first && window.matchMedia('(pointer: fine)').matches) first.focus();
+  }
+
+  function runCleanup() {
+    const fns = cleanup; cleanup = [];
+    fns.forEach((fn) => { try { fn(); } catch (e) { /* ignore */ } });
+  }
+
+  function go(hash) {
+    if (location.hash === hash) route(); else location.hash = hash;
+  }
+
+  function errorText(e) {
+    const msg = (e && e.message) || String(e);
+    if (/Failed to fetch|NetworkError|Load failed/i.test(msg)) return 'No connection to the server. Check the internet and try again.';
+    return msg;
+  }
+
+  function notice(kind, text) {
+    return h('div', { class: `notice notice-${kind}`, role: kind === 'error' ? 'alert' : 'status' }, text);
+  }
+
+  function loading(text) {
+    return h('div', { class: 'loading' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), text || 'Loading…');
+  }
+
+  function fmtCode(code) {
+    const c = String(code || '');
+    return c.length === 8 ? `${c.slice(0, 4)}-${c.slice(4)}` : c;
+  }
+
+  function fmtTime(s) {
+    s = Math.max(0, Math.ceil(s));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  function fmtDate(iso) {
+    if (!iso) return '';
+    return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  }
+
+  function youtubeId(url) {
+    const m = String(url || '').match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([\w-]{11})/);
+    return m ? m[1] : null;
+  }
+
+  // Chrome's recordings carry no duration, which breaks the seek bar.
+  // Jumping far ahead once makes the browser work out the real length.
+  function audioPlayer(src) {
+    const a = h('audio', { controls: true, preload: 'metadata', src, class: 'audio' });
+    a.addEventListener('loadedmetadata', function fix() {
+      a.removeEventListener('loadedmetadata', fix);
+      if (a.duration !== Infinity && !Number.isNaN(a.duration)) return;
+      const reset = () => { a.removeEventListener('timeupdate', reset); a.currentTime = 0; };
+      a.addEventListener('timeupdate', reset);
+      a.currentTime = 1e101;
+    });
+    return a;
+  }
+
+  function copyButton(text, label) {
+    const btn = h('button', { class: 'btn btn-quiet btn-small', type: 'button' }, label || 'Copy');
+    btn.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(text); btn.textContent = 'Copied'; }
+      catch (e) { btn.textContent = 'Copy failed'; }
+      setTimeout(() => { btn.textContent = label || 'Copy'; }, 1500);
+    });
+    return btn;
+  }
+
+  function header(opts) {
+    opts = opts || {};
+    return h('header', { class: 'topbar' },
+      h('a', { class: 'brand', href: opts.teacher ? '#/teacher' : '#/' },
+        h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, '●'), 'COBE Practice'),
+      opts.right || null);
+  }
+
+  function demoBanner() {
+    if (LIVE) return null;
+    return h('div', { class: 'demo-banner' },
+      h('strong', null, 'Demo mode'),
+      ' — everything is saved only in this browser. Connect Supabase in config.js so students can use their own phones.');
+  }
+
+  function page(...children) {
+    return h('div', { class: 'page' }, ...children);
+  }
+
+  // Remember feedback codes on this device so students can find them again.
+  const MY_CODES_KEY = 'cobe-my-codes';
+  function myCodes() {
+    try { return JSON.parse(localStorage.getItem(MY_CODES_KEY)) || []; } catch (e) { return []; }
+  }
+  function rememberCode(entry) {
+    try {
+      const list = myCodes().filter((x) => x.code !== entry.code);
+      list.unshift(entry);
+      localStorage.setItem(MY_CODES_KEY, JSON.stringify(list.slice(0, 10)));
+    } catch (e) { /* storage unavailable */ }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Student: home
+  // ---------------------------------------------------------------------------
+
+  function viewHome() {
+    const classInput = h('input', {
+      id: 'class-code', class: 'code-input', autocomplete: 'off', autocapitalize: 'characters',
+      spellcheck: 'false', maxlength: '8', placeholder: 'ABC123', autofocus: true, 'aria-label': 'Class code',
+    });
+    const fbInput = h('input', {
+      id: 'feedback-code', class: 'code-input', autocomplete: 'off', autocapitalize: 'characters',
+      spellcheck: 'false', maxlength: '9', placeholder: 'ABCD-EFGH', 'aria-label': 'Feedback code',
+    });
+
+    const recent = myCodes();
+
+    mount(
+      header({ right: h('a', { class: 'link-quiet', href: '#/teacher' }, 'Teacher') }),
+      demoBanner(),
+      page(
+        h('h1', { class: 'hero-title' }, 'Practise for the COBE'),
+        h('p', { class: 'lead' }, 'Watch the video, answer out loud, and your teacher will listen and give you feedback.'),
+
+        h('form', {
+          class: 'card stack',
+          onsubmit: (e) => {
+            e.preventDefault();
+            const v = classInput.value.trim().toUpperCase();
+            if (v) go(`#/join/${encodeURIComponent(v)}`);
+          },
+        },
+        h('label', { for: 'class-code', class: 'card-title' }, 'Start a test'),
+        h('p', { class: 'muted' }, 'Type the class code your teacher gave you.'),
+        classInput,
+        h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, 'Continue')),
+
+        h('form', {
+          class: 'card stack',
+          onsubmit: (e) => {
+            e.preventDefault();
+            const v = fbInput.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+            if (v) go(`#/feedback/${encodeURIComponent(v)}`);
+          },
+        },
+        h('label', { for: 'feedback-code', class: 'card-title' }, 'See my feedback'),
+        h('p', { class: 'muted' }, 'Type the feedback code you got when you finished a test.'),
+        fbInput,
+        h('button', { class: 'btn btn-secondary btn-block', type: 'submit' }, 'Show feedback')),
+
+        recent.length ? h('section', { class: 'card stack' },
+          h('h2', { class: 'card-title' }, 'Tests done on this device'),
+          h('ul', { class: 'plain-list' }, recent.map((r) => h('li', null,
+            h('a', { class: 'row-link', href: `#/feedback/${r.code}` },
+              h('span', null, h('strong', null, r.title || 'Test'), h('br'), h('span', { class: 'muted small' }, r.name || '')),
+              h('span', { class: 'mono' }, fmtCode(r.code))))))) : null,
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Student: join a class
+  // ---------------------------------------------------------------------------
+
+  async function viewJoin(code) {
+    mount(header(), demoBanner(), page(loading('Finding your class…')));
+    let cls;
+    try { cls = await api.classByCode(code); }
+    catch (e) { return mount(header(), page(notice('error', errorText(e)), h('a', { class: 'btn btn-secondary', href: '#/' }, 'Back'))); }
+
+    if (!cls) {
+      return mount(header(), demoBanner(), page(
+        notice('error', `No class has the code “${code}”. Check the code and try again.`),
+        h('a', { class: 'btn btn-secondary', href: '#/' }, 'Back')));
+    }
+
+    const nameInput = h('input', {
+      id: 'student-name', autocomplete: 'name', maxlength: '80', placeholder: 'First and last name', autofocus: true,
+    });
+    const msg = h('div');
+
+    const start = async (test, btn) => {
+      const name = nameInput.value.trim();
+      msg.replaceChildren();
+      if (!name) {
+        msg.append(notice('error', 'Write your name first, so your teacher knows whose answers these are.'));
+        nameInput.focus();
+        return;
+      }
+      btn.disabled = true; btn.textContent = 'Starting…';
+      try {
+        const s = await api.startSubmission(code, test.id, name);
+        rememberCode({ code: s.feedback_code, title: s.test.title, name: s.student_name });
+        go(`#/take/${s.submission_id}`);
+      } catch (e) {
+        msg.append(notice('error', errorText(e)));
+        btn.disabled = false; btn.textContent = 'Start';
+      }
+    };
+
+    mount(
+      header(), demoBanner(),
+      page(
+        h('p', { class: 'eyebrow' }, 'Class'),
+        h('h1', null, cls.class_name),
+        h('div', { class: 'card stack' },
+          h('label', { for: 'student-name', class: 'card-title' }, 'Your name'),
+          nameInput),
+        msg,
+        h('h2', null, 'Choose a test'),
+        cls.tests.length === 0
+          ? notice('info', 'There are no open tests in this class yet. Ask your teacher.')
+          : h('div', { class: 'stack' }, cls.tests.map((t) => {
+            const btn = h('button', { class: 'btn btn-primary', type: 'button' }, 'Start');
+            btn.addEventListener('click', () => start(t, btn));
+            return h('div', { class: 'card test-card' },
+              h('div', null,
+                h('h3', null, t.title),
+                h('p', { class: 'muted small' }, `${t.question_count} video${t.question_count === 1 ? '' : 's'}`)),
+              btn);
+          })),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Student: take a test
+  // ---------------------------------------------------------------------------
+
+  async function viewTake(subId) {
+    mount(header(), page(loading('Loading the test…')));
+    let s;
+    try { s = await api.getSession(subId); }
+    catch (e) { return mount(header(), page(notice('error', errorText(e)), h('a', { class: 'btn btn-secondary', href: '#/' }, 'Home'))); }
+    if (!s) return mount(header(), page(notice('error', 'This test could not be found.'), h('a', { class: 'btn btn-secondary', href: '#/' }, 'Home')));
+    if (s.status === 'submitted') return go(`#/done/${s.feedback_code}`);
+
+    const answered = new Set(s.answered);
+    const total = s.questions.length;
+    let mic = null;
+    let meterRaf = 0;
+    cleanup.push(() => {
+      cancelAnimationFrame(meterRaf);
+      if (mic) mic.close();
+    });
+
+    // Resources made for one exam step (video element, timers) are released
+    // when the next step is shown; resources for the whole test on leaving.
+    let stepFns = [];
+    let pendingFns = [];
+    const onStepEnd = (fn) => pendingFns.push(fn);
+    cleanup.push(() => { stepFns.concat(pendingFns).forEach((fn) => fn()); });
+
+    const shell = (stepLabel, ...body) => {
+      const prev = stepFns;
+      stepFns = pendingFns;
+      pendingFns = [];
+      prev.forEach((fn) => { try { fn(); } catch (e) { /* ignore */ } });
+      showStep(stepLabel, ...body);
+    };
+    const showStep = (stepLabel, ...body) => mount(
+      header({ right: h('span', { class: 'muted small' }, s.student_name) }),
+      page(
+        h('div', { class: 'exam-head' },
+          h('p', { class: 'eyebrow' }, s.test.title),
+          stepLabel ? h('p', { class: 'step' }, stepLabel) : null,
+          total ? h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': String(total), 'aria-valuenow': String(answered.size) },
+            h('span', { style: `width:${(answered.size / total) * 100}%` })) : null),
+        ...body));
+
+    function meter() {
+      const bar = h('span');
+      const el = h('div', { class: 'meter', 'aria-hidden': 'true' }, bar);
+      const tick = () => {
+        if (mic) bar.style.width = `${Math.round(mic.level() * 100)}%`;
+        meterRaf = requestAnimationFrame(tick);
+      };
+      cancelAnimationFrame(meterRaf);
+      meterRaf = requestAnimationFrame(tick);
+      return el;
+    }
+
+    // ----- intro + microphone check -----
+    function intro() {
+      const problem = C.supportProblem();
+      const resumeNote = answered.size
+        ? notice('info', `Welcome back. You already answered ${answered.size} of ${total} videos; you will continue from where you stopped.`)
+        : null;
+      const msg = h('div');
+      const startBtn = h('button', { class: 'btn btn-primary btn-block btn-large', type: 'button' }, 'Allow microphone and start');
+
+      startBtn.addEventListener('click', async () => {
+        msg.replaceChildren();
+        startBtn.disabled = true; startBtn.textContent = 'Asking for the microphone…';
+        try {
+          mic = await C.openMic();
+          micCheck();
+        } catch (e) {
+          startBtn.disabled = false; startBtn.textContent = 'Try again';
+          msg.append(notice('error', e && e.name === 'NotAllowedError'
+            ? 'The microphone is blocked. Allow microphone access for this site in the browser settings, then try again.'
+            : `The microphone could not start: ${errorText(e)}`));
+        }
+      });
+
+      shell(null,
+        h('h1', null, s.test.title),
+        resumeNote,
+        s.test.instructions ? h('div', { class: 'card prose' }, s.test.instructions) : null,
+        h('div', { class: 'card stack' },
+          h('h2', { class: 'card-title' }, 'How it works'),
+          h('ol', { class: 'steps' },
+            h('li', null, 'Watch the video. Listen carefully to the question. You can play each video a limited number of times.'),
+            h('li', null, 'You get a short time to think.'),
+            h('li', null, 'Recording starts automatically. Speak clearly, then press “Finish answer”.')),
+          h('p', { class: 'muted small' }, 'Use headphones if you can, and find a quiet place.')),
+        h('div', { class: 'card stack' },
+          h('p', { class: 'small muted' }, 'Your feedback code (write it down):'),
+          h('p', { class: 'code-display' }, fmtCode(s.feedback_code))),
+        problem ? notice('error', problem) : startBtn,
+        msg);
+    }
+
+    function micCheck() {
+      const next = h('button', { class: 'btn btn-primary btn-block btn-large', type: 'button', onclick: () => nextQuestion() }, 'My microphone works — start the test');
+      shell('Microphone check',
+        h('div', { class: 'card stack center' },
+          h('h2', { class: 'card-title' }, 'Say something'),
+          h('p', { class: 'muted' }, 'Count from one to five out loud. The bar should move when you speak.'),
+          meter()),
+        next);
+    }
+
+    function nextQuestion() {
+      const idx = s.questions.findIndex((q) => !answered.has(q.id));
+      if (idx === -1) return finish();
+      watch(idx);
+    }
+
+    // ----- watch the video -----
+    async function watch(idx) {
+      const q = s.questions[idx];
+      const label = `Video ${idx + 1} of ${total}`;
+      const goOn = h('button', { class: 'btn btn-primary btn-block btn-large', type: 'button', onclick: () => prep(idx) },
+        q.prep_seconds ? 'I’m ready — start thinking time' : 'I’m ready to answer');
+
+      let media = null;
+      const yt = q.video_url && youtubeId(q.video_url);
+
+      if (q.video_path || (q.video_url && !yt)) {
+        let src;
+        try { src = q.video_path ? await api.videoUrl(q.video_path) : q.video_url; }
+        catch (e) { src = null; }
+        media = src ? limitedVideo(src, q.max_plays, goOn) : notice('error', 'The video could not be loaded. Tell your teacher.');
+      } else if (yt) {
+        media = h('div', { class: 'video-frame' },
+          h('iframe', {
+            src: `https://www.youtube-nocookie.com/embed/${yt}?rel=0&modestbranding=1&playsinline=1`,
+            title: 'Question video', allow: 'autoplay; encrypted-media; picture-in-picture', allowfullscreen: true,
+          }));
+      }
+
+      shell(label,
+        media,
+        h('p', { class: 'muted small center' },
+          q.prep_seconds ? `Then you get ${q.prep_seconds} seconds to think and up to ${fmtTime(q.answer_seconds)} to answer.`
+            : `You will have up to ${fmtTime(q.answer_seconds)} to answer.`),
+        goOn);
+    }
+
+    function limitedVideo(src, maxPlays, continueBtn) {
+      let plays = 0;
+      const unlimited = !maxPlays;
+      const video = h('video', { src, playsinline: true, 'webkit-playsinline': true, preload: 'auto', class: 'video' });
+      const bar = h('span');
+      const btn = h('button', { class: 'btn btn-primary', type: 'button' }, 'Play video');
+      const left = h('span', { class: 'muted small' });
+      const err = h('div');
+      continueBtn.disabled = true;
+
+      const playsLeft = () => (unlimited ? Infinity : maxPlays - plays);
+      const refresh = () => {
+        const n = playsLeft();
+        left.textContent = unlimited ? '' : (n > 0 ? `Plays left: ${n}` : 'No plays left');
+        btn.disabled = !video.paused || n <= 0;
+        btn.textContent = plays === 0 ? 'Play video' : 'Play again';
+      };
+
+      btn.addEventListener('click', async () => {
+        if (playsLeft() <= 0) return;
+        err.replaceChildren();
+        try {
+          video.currentTime = 0;
+          await video.play();
+          plays += 1;
+          continueBtn.disabled = true;
+          refresh();
+        } catch (e) {
+          err.append(notice('error', 'The video would not play. Check your connection and try again.'));
+        }
+      });
+      video.addEventListener('timeupdate', () => {
+        if (video.duration) bar.style.width = `${(video.currentTime / video.duration) * 100}%`;
+      });
+      video.addEventListener('ended', () => { continueBtn.disabled = false; refresh(); });
+      video.addEventListener('pause', refresh);
+      video.addEventListener('error', () => {
+        err.replaceChildren(notice('error', 'The video could not be loaded. You can still answer the question.'));
+        continueBtn.disabled = false;
+      });
+      // No pausing or seeking — like the real exam.
+      video.addEventListener('click', (e) => e.preventDefault());
+      onStepEnd(() => { video.pause(); video.removeAttribute('src'); video.load(); });
+      refresh();
+
+      return h('div', { class: 'stack' },
+        h('div', { class: 'video-frame' }, video),
+        h('div', { class: 'video-bar', 'aria-hidden': 'true' }, bar),
+        h('div', { class: 'video-controls' }, btn, left),
+        err);
+    }
+
+    // ----- thinking time -----
+    function prep(idx) {
+      const q = s.questions[idx];
+      if (!q.prep_seconds) return record(idx);
+      let remaining = q.prep_seconds;
+      const count = h('p', { class: 'countdown' }, fmtTime(remaining));
+      const t = setInterval(() => {
+        remaining -= 1;
+        count.textContent = fmtTime(remaining);
+        if (remaining <= 0) { clearInterval(t); record(idx); }
+      }, 1000);
+      onStepEnd(() => clearInterval(t));
+      shell(`Video ${idx + 1} of ${total} · Thinking time`,
+        h('div', { class: 'card center stack' },
+          h('p', { class: 'muted' }, 'Think about your answer. Recording starts in'),
+          count),
+        h('button', {
+          class: 'btn btn-secondary btn-block', type: 'button',
+          onclick: () => { clearInterval(t); record(idx); },
+        }, 'Start speaking now'));
+    }
+
+    // ----- recording -----
+    function record(idx) {
+      const q = s.questions[idx];
+      let rec;
+      try { rec = C.startRecording(mic); }
+      catch (e) {
+        return shell(null, notice('error', `Recording could not start: ${errorText(e)}`),
+          h('button', { class: 'btn btn-primary', type: 'button', onclick: () => record(idx) }, 'Try again'));
+      }
+      const time = h('p', { class: 'countdown recording' }, fmtTime(q.answer_seconds));
+      let stopped = false;
+      const stop = async () => {
+        if (stopped) return;
+        stopped = true;
+        clearInterval(t);
+        stopBtn.disabled = true;
+        try {
+          const result = await rec.stop();
+          upload(idx, result);
+        } catch (e) {
+          shell(null, notice('error', `Recording failed: ${errorText(e)}`),
+            h('button', { class: 'btn btn-primary', type: 'button', onclick: () => record(idx) }, 'Record again'));
+        }
+      };
+      const t = setInterval(() => {
+        const left = q.answer_seconds - rec.elapsed();
+        time.textContent = fmtTime(left);
+        time.classList.toggle('warn', left <= 15);
+        if (left <= 0) stop();
+      }, 250);
+      onStepEnd(() => clearInterval(t));
+      const stopBtn = h('button', { class: 'btn btn-danger btn-block btn-large', type: 'button', onclick: stop }, 'Finish answer');
+
+      shell(`Video ${idx + 1} of ${total} · Recording`,
+        h('div', { class: 'card center stack' },
+          h('p', { class: 'rec-label' }, h('span', { class: 'rec-dot', 'aria-hidden': 'true' }), 'Recording — answer the question now'),
+          h('p', { class: 'muted small' }, 'Time left'),
+          time,
+          meter()),
+        stopBtn);
+    }
+
+    // ----- upload -----
+    async function upload(idx, result) {
+      const q = s.questions[idx];
+      const msg = h('div');
+      shell(`Video ${idx + 1} of ${total}`, h('div', { class: 'card' }, loading('Saving your answer…')), msg);
+      try {
+        await api.uploadRecording(s.submission_id, q.id, result.blob, result.mime, result.duration);
+        answered.add(q.id);
+        if (s.test.allow_retry) return review(idx, result);
+        nextQuestion();
+      } catch (e) {
+        const text = errorText(e);
+        if (/already answered/i.test(text)) { answered.add(q.id); return nextQuestion(); }
+        shell(`Video ${idx + 1} of ${total}`,
+          notice('error', `Your answer was not saved: ${text}`),
+          h('p', { class: 'muted' }, 'Your recording is still on this device. Check the internet and try again.'),
+          h('button', { class: 'btn btn-primary btn-block btn-large', type: 'button', onclick: () => upload(idx, result) }, 'Try saving again'));
+      }
+    }
+
+    // ----- optional review (when the teacher allows re-recording) -----
+    function review(idx, result) {
+      const url = URL.createObjectURL(result.blob);
+      cleanup.push(() => URL.revokeObjectURL(url));
+      shell(`Video ${idx + 1} of ${total} · Saved`,
+        notice('success', 'Your answer was saved.'),
+        h('div', { class: 'card stack' },
+          h('p', { class: 'card-title' }, 'Listen to your answer'),
+          audioPlayer(url)),
+        h('div', { class: 'btn-row' },
+          h('button', { class: 'btn btn-secondary', type: 'button', onclick: () => prep(idx) }, 'Record again'),
+          h('button', { class: 'btn btn-primary', type: 'button', onclick: () => nextQuestion() },
+            answered.size >= total ? 'Finish the test' : 'Next video')));
+    }
+
+    // ----- finish -----
+    async function finish() {
+      shell('Finishing', h('div', { class: 'card' }, loading('Sending your test to the teacher…')));
+      try {
+        const code = await api.finishSubmission(s.submission_id);
+        go(`#/done/${code}`);
+      } catch (e) {
+        shell('Finishing',
+          notice('error', `The test could not be sent: ${errorText(e)}`),
+          h('button', { class: 'btn btn-primary btn-block', type: 'button', onclick: finish }, 'Try again'));
+      }
+    }
+
+    if (total === 0) {
+      return shell(null, notice('info', 'This test has no videos yet. Ask your teacher.'));
+    }
+    intro();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Student: done + feedback
+  // ---------------------------------------------------------------------------
+
+  function viewDone(code) {
+    mount(header(), page(
+      h('div', { class: 'card stack center done' },
+        h('div', { class: 'big-check', 'aria-hidden': 'true' }, '✓'),
+        h('h1', null, 'Well done — your test was sent'),
+        h('p', null, 'Your teacher will listen to your answers. Use this code to see the feedback later:'),
+        h('p', { class: 'code-display' }, fmtCode(code)),
+        h('div', { class: 'btn-row center' }, copyButton(fmtCode(code), 'Copy code')),
+        h('p', { class: 'muted small' }, 'Write it down or take a screenshot. It is also saved on this device.')),
+      h('div', { class: 'btn-row' },
+        h('a', { class: 'btn btn-secondary', href: '#/' }, 'Home'),
+        h('a', { class: 'btn btn-primary', href: `#/feedback/${code}` }, 'Check feedback'))));
+  }
+
+  async function viewFeedback(code) {
+    mount(header(), demoBanner(), page(loading('Looking up your feedback…')));
+    let fb;
+    try { fb = await api.getFeedback(code); }
+    catch (e) { return mount(header(), page(notice('error', errorText(e)), h('a', { class: 'btn btn-secondary', href: '#/' }, 'Back'))); }
+    if (!fb) {
+      return mount(header(), demoBanner(), page(
+        notice('error', `No test has the feedback code “${fmtCode(code)}”. Check the code and try again.`),
+        h('a', { class: 'btn btn-secondary', href: '#/' }, 'Back')));
+    }
+
+    let body;
+    if (fb.status !== 'submitted') {
+      body = [
+        notice('info', 'This test was started but not finished.'),
+        h('button', {
+          class: 'btn btn-primary btn-block', type: 'button',
+          onclick: async () => {
+            const sess = await api.resumeSubmission(code);
+            if (sess) go(`#/take/${sess.submission_id}`);
+          },
+        }, 'Continue the test'),
+      ];
+    } else if (!fb.released) {
+      body = [notice('info', 'Your teacher has not finished checking this test yet. Come back later.')];
+    } else {
+      body = [
+        fb.grade ? h('div', { class: 'card grade-card' }, h('span', { class: 'muted' }, 'Grade'), h('strong', { class: 'grade' }, fb.grade)) : null,
+        fb.overall_feedback ? h('div', { class: 'card stack' },
+          h('h2', { class: 'card-title' }, 'Teacher’s feedback'),
+          h('div', { class: 'prose' }, fb.overall_feedback)) : null,
+        h('h2', null, 'Your answers'),
+        h('div', { class: 'stack' }, fb.answers.map((a, i) => h('div', { class: 'card stack' },
+          h('p', { class: 'eyebrow' }, `Video ${i + 1}`),
+          !a.answered ? h('p', { class: 'muted' }, 'No answer recorded.')
+            : a.comment ? h('div', { class: 'prose comment' }, a.comment)
+              : h('p', { class: 'muted' }, 'No comment on this answer.')))),
+      ];
+    }
+
+    mount(header(), demoBanner(), page(
+      h('p', { class: 'eyebrow' }, fb.test_title),
+      h('h1', null, `Feedback for ${fb.student_name}`),
+      fb.submitted_at ? h('p', { class: 'muted small' }, `Sent ${fmtDate(fb.submitted_at)}`) : null,
+      ...body,
+      h('a', { class: 'btn btn-secondary', href: '#/' }, 'Home')));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Teacher
+  // ---------------------------------------------------------------------------
+
+  function teacherHeader(teacher) {
+    return header({
+      teacher: true,
+      right: h('div', { class: 'topbar-right' },
+        h('span', { class: 'muted small hide-narrow' }, teacher.email),
+        h('button', {
+          class: 'btn btn-quiet btn-small', type: 'button',
+          onclick: async () => { await api.signOut(); go('#/teacher'); },
+        }, 'Sign out')),
+    });
+  }
+
+  function crumbs(...items) {
+    return h('nav', { class: 'crumbs', 'aria-label': 'Breadcrumb' },
+      items.map((it, i) => [i ? h('span', { 'aria-hidden': 'true' }, ' / ') : null,
+        it.href ? h('a', { href: it.href }, it.label) : h('span', null, it.label)]));
+  }
+
+  async function requireTeacher() {
+    const t = await api.getTeacher();
+    if (!t) { viewSignIn(); return null; }
+    return t;
+  }
+
+  function viewSignIn() {
+    if (!LIVE) {
+      return mount(header({ teacher: true }), demoBanner(), page(
+        h('h1', null, 'Teacher area'),
+        h('div', { class: 'card stack' },
+          h('p', null, 'In demo mode there is no password. Your classes and the students’ answers stay in this browser.'),
+          h('button', {
+            class: 'btn btn-primary', type: 'button',
+            onclick: async () => { await api.signIn(); go('#/teacher'); },
+          }, 'Enter the demo teacher area'))));
+    }
+
+    let mode = 'in';
+    const email = h('input', { type: 'email', id: 't-email', autocomplete: 'email', required: true, autofocus: true });
+    const pw = h('input', { type: 'password', id: 't-pw', autocomplete: 'current-password', required: true, minlength: '8' });
+    const msg = h('div');
+    const submit = h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, 'Sign in');
+    const toggle = h('button', { class: 'btn btn-quiet', type: 'button' }, 'First time? Create a teacher account');
+    const title = h('h1', null, 'Teacher sign in');
+
+    toggle.addEventListener('click', () => {
+      mode = mode === 'in' ? 'up' : 'in';
+      title.textContent = mode === 'in' ? 'Teacher sign in' : 'Create a teacher account';
+      submit.textContent = mode === 'in' ? 'Sign in' : 'Create account';
+      toggle.textContent = mode === 'in' ? 'First time? Create a teacher account' : 'I already have an account';
+      pw.setAttribute('autocomplete', mode === 'in' ? 'current-password' : 'new-password');
+      msg.replaceChildren();
+    });
+
+    const form = h('form', {
+      class: 'card stack narrow',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        msg.replaceChildren();
+        submit.disabled = true;
+        try {
+          if (mode === 'in') {
+            await api.signIn(email.value.trim(), pw.value);
+            go('#/teacher');
+          } else {
+            const r = await api.signUp(email.value.trim(), pw.value);
+            if (r.needsConfirmation) msg.append(notice('success', 'Check your email and click the confirmation link, then sign in here.'));
+            else go('#/teacher');
+          }
+        } catch (err) {
+          msg.append(notice('error', errorText(err)));
+        } finally { submit.disabled = false; }
+      },
+    },
+    h('label', { for: 't-email' }, 'Email'), email,
+    h('label', { for: 't-pw' }, 'Password'), pw,
+    submit, msg, toggle);
+
+    mount(header({ teacher: true }), page(title, form));
+  }
+
+  // ----- classes -----
+  async function viewTeacherHome() {
+    const teacher = await requireTeacher();
+    if (!teacher) return;
+    mount(teacherHeader(teacher), demoBanner(), page(loading()));
+    let classes;
+    try { classes = await api.listClasses(); }
+    catch (e) { return mount(teacherHeader(teacher), page(notice('error', errorText(e)))); }
+
+    const nameInput = h('input', { id: 'new-class', placeholder: 'e.g. 12th grade, 5 points – group B', maxlength: '120' });
+    const msg = h('div');
+
+    mount(teacherHeader(teacher), demoBanner(), page(
+      h('h1', null, 'My classes'),
+      classes.length === 0 ? notice('info', 'Create your first class. Each class gets a code that students type to see its tests.') : null,
+      h('div', { class: 'grid' }, classes.map((c) => h('a', { class: 'card class-card', href: `#/teacher/class/${c.id}` },
+        h('h2', { class: 'card-title' }, c.name),
+        h('p', { class: 'muted small' }, 'Class code'),
+        h('p', { class: 'mono big' }, c.join_code)))),
+      h('form', {
+        class: 'card stack',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          const name = nameInput.value.trim();
+          if (!name) return;
+          try { const c = await api.createClass(name); go(`#/teacher/class/${c.id}`); }
+          catch (err) { msg.replaceChildren(notice('error', errorText(err))); }
+        },
+      },
+      h('label', { for: 'new-class', class: 'card-title' }, 'New class'),
+      h('div', { class: 'inline-form' }, nameInput, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Create class')),
+      msg)));
+  }
+
+  async function viewTeacherClass(id) {
+    const teacher = await requireTeacher();
+    if (!teacher) return;
+    mount(teacherHeader(teacher), page(loading()));
+    let cls, tests;
+    try { [cls, tests] = await Promise.all([api.getClass(id), api.listTests(id)]); }
+    catch (e) { return mount(teacherHeader(teacher), page(notice('error', errorText(e)))); }
+
+    const link = `${location.origin}${location.pathname}#/join/${cls.join_code}`;
+    const titleInput = h('input', { id: 'new-test', placeholder: 'e.g. Practice test 1 – Technology', maxlength: '200' });
+    const msg = h('div');
+
+    mount(teacherHeader(teacher), demoBanner(), page(
+      crumbs({ label: 'My classes', href: '#/teacher' }, { label: cls.name }),
+      h('div', { class: 'title-row' },
+        h('h1', null, cls.name),
+        h('div', { class: 'btn-row' },
+          h('button', {
+            class: 'btn btn-quiet btn-small', type: 'button',
+            onclick: async () => {
+              const n = prompt('Class name', cls.name);
+              if (n && n.trim()) { await api.updateClass(id, { name: n.trim() }); route(); }
+            },
+          }, 'Rename'),
+          h('button', {
+            class: 'btn btn-quiet btn-small danger-text', type: 'button',
+            onclick: async () => {
+              if (!confirm(`Delete “${cls.name}” with all its tests and all student recordings? This cannot be undone.`)) return;
+              await api.deleteClass(id); go('#/teacher');
+            },
+          }, 'Delete class'))),
+
+      h('div', { class: 'card join-card' },
+        h('div', null,
+          h('p', { class: 'muted small' }, 'Students type this class code'),
+          h('p', { class: 'code-display' }, cls.join_code)),
+        h('div', { class: 'stack' },
+          h('p', { class: 'muted small' }, 'or open this link:'),
+          h('p', { class: 'mono small break' }, link),
+          h('div', { class: 'btn-row' }, copyButton(cls.join_code, 'Copy code'), copyButton(link, 'Copy link')))),
+
+      h('h2', null, 'Tests'),
+      tests.length === 0 ? notice('info', 'No tests yet. Create one below. Students only see tests you mark as open.') : null,
+      h('div', { class: 'stack' }, tests.map((t) => h('a', { class: 'card row-link', href: `#/teacher/test/${t.id}` },
+        h('span', null, h('strong', null, t.title)),
+        h('span', { class: `pill ${t.published ? 'pill-on' : ''}` }, t.published ? 'Open to students' : 'Hidden')))),
+
+      h('form', {
+        class: 'card stack',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          const title = titleInput.value.trim();
+          if (!title) return;
+          try { const t = await api.createTest(id, title); go(`#/teacher/test/${t.id}`); }
+          catch (err) { msg.replaceChildren(notice('error', errorText(err))); }
+        },
+      },
+      h('label', { for: 'new-test', class: 'card-title' }, 'New test'),
+      h('div', { class: 'inline-form' }, titleInput, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Create test')),
+      msg)));
+  }
+
+  // ----- test editor -----
+  async function viewTeacherTest(id, tab) {
+    const teacher = await requireTeacher();
+    if (!teacher) return;
+    tab = tab || 'questions';
+    mount(teacherHeader(teacher), page(loading()));
+    let test, cls, questions, subs;
+    try {
+      test = await api.getTest(id);
+      [cls, questions, subs] = await Promise.all([api.getClass(test.class_id), api.listQuestions(id), api.listSubmissions(id)]);
+    } catch (e) { return mount(teacherHeader(teacher), page(notice('error', errorText(e)))); }
+
+    const tabs = h('div', { class: 'tabs', role: 'tablist' },
+      h('a', { role: 'tab', class: tab === 'questions' ? 'active' : '', 'aria-selected': String(tab === 'questions'), href: `#/teacher/test/${id}` }, `Videos (${questions.length})`),
+      h('a', { role: 'tab', class: tab === 'settings' ? 'active' : '', 'aria-selected': String(tab === 'settings'), href: `#/teacher/test/${id}/settings` }, 'Settings'),
+      h('a', { role: 'tab', class: tab === 'results' ? 'active' : '', 'aria-selected': String(tab === 'results'), href: `#/teacher/test/${id}/results` }, `Student answers (${subs.length})`));
+
+    const publishBtn = h('button', {
+      class: `btn ${test.published ? 'btn-secondary' : 'btn-primary'}`, type: 'button',
+      onclick: async () => {
+        if (!test.published && questions.length === 0) { alert('Add at least one video first.'); return; }
+        await api.updateTest(id, { published: !test.published }); route();
+      },
+    }, test.published ? 'Hide from students' : 'Open to students');
+
+    let body;
+    if (tab === 'settings') body = testSettings(test);
+    else if (tab === 'results') body = testResults(test, questions, subs);
+    else body = questionList(test, questions, subs.length);
+
+    mount(teacherHeader(teacher), demoBanner(), page(
+      crumbs({ label: 'My classes', href: '#/teacher' }, { label: cls.name, href: `#/teacher/class/${cls.id}` }, { label: test.title }),
+      h('div', { class: 'title-row' },
+        h('div', null,
+          h('h1', null, test.title),
+          h('span', { class: `pill ${test.published ? 'pill-on' : ''}` }, test.published ? `Open to students · class code ${cls.join_code}` : 'Hidden from students')),
+        publishBtn),
+      tabs,
+      body));
+  }
+
+  function testSettings(test) {
+    const title = h('input', { id: 's-title', value: test.title, maxlength: '200' });
+    const instr = h('textarea', { id: 's-instr', rows: '4', placeholder: 'Shown to students before they start (optional).' });
+    instr.value = test.instructions || '';
+    const retry = h('input', { type: 'checkbox', id: 's-retry' });
+    retry.checked = !!test.allow_retry;
+    const msg = h('div');
+    return h('form', {
+      class: 'card stack',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        try {
+          await api.updateTest(test.id, { title: title.value.trim() || test.title, instructions: instr.value.trim(), allow_retry: retry.checked });
+          msg.replaceChildren(notice('success', 'Saved.'));
+        } catch (err) { msg.replaceChildren(notice('error', errorText(err))); }
+      },
+    },
+    h('label', { for: 's-title' }, 'Test title'), title,
+    h('label', { for: 's-instr' }, 'Instructions for students'), instr,
+    h('label', { class: 'check' }, retry,
+      h('span', null, h('strong', null, 'Let students listen to and re-record each answer'),
+        h('br'), h('span', { class: 'muted small' }, 'Off = like the real exam: one recording per video.'))),
+    h('div', { class: 'btn-row' },
+      h('button', { class: 'btn btn-primary', type: 'submit' }, 'Save settings'),
+      h('button', {
+        class: 'btn btn-quiet danger-text', type: 'button',
+        onclick: async () => {
+          if (!confirm(`Delete the test “${test.title}” and all student recordings for it? This cannot be undone.`)) return;
+          await api.deleteTest(test.id); go(`#/teacher/class/${test.class_id}`);
+        },
+      }, 'Delete test')),
+    msg);
+  }
+
+  const MAX_VIDEO_MB = 50;
+
+  function timingInputs(prefix, q) {
+    const num = (id, val, min, max) => h('input', { type: 'number', id, value: String(val), min: String(min), max: String(max), inputmode: 'numeric' });
+    const plays = num(`${prefix}-plays`, q.max_plays, 0, 10);
+    const prep = num(`${prefix}-prep`, q.prep_seconds, 0, 600);
+    const ans = num(`${prefix}-ans`, q.answer_seconds, 10, 900);
+    const clamp = (el, min, max) => Math.min(max, Math.max(min, parseInt(el.value, 10) || 0));
+    return {
+      el: h('div', { class: 'num-grid' },
+        h('div', null, h('label', { for: plays.id }, 'Times the video can be played'), plays, h('p', { class: 'muted small' }, '0 = unlimited')),
+        h('div', null, h('label', { for: prep.id }, 'Thinking time (seconds)'), prep, h('p', { class: 'muted small' }, '0 = record right after the video')),
+        h('div', null, h('label', { for: ans.id }, 'Answer time limit (seconds)'), ans, h('p', { class: 'muted small' }, 'Recording stops by itself'))),
+      values: () => ({ max_plays: clamp(plays, 0, 10), prep_seconds: clamp(prep, 0, 600), answer_seconds: clamp(ans, 10, 900) }),
+    };
+  }
+
+  function videoName(q) {
+    if (q.label) return q.label;
+    if (q.video_url) return q.video_url;
+    return 'Video';
+  }
+
+  function questionList(test, questions, subCount) {
+    const list = h('div', { class: 'stack' });
+    questions.forEach((q, i) => {
+      const summary = [
+        q.video_url ? (youtubeId(q.video_url) ? 'YouTube link' : 'Video link') : 'Uploaded video',
+        q.max_plays ? `${q.max_plays} play${q.max_plays === 1 ? '' : 's'}` : 'unlimited plays',
+        `${q.prep_seconds}s to think`,
+        `${fmtTime(q.answer_seconds)} to answer`,
+      ].join(' · ');
+      const move = async (dir) => {
+        const ids = questions.map((x) => x.id);
+        const j = i + dir;
+        [ids[i], ids[j]] = [ids[j], ids[i]];
+        await api.reorderQuestions(ids); route();
+      };
+      const editorSlot = h('div');
+      list.append(h('div', { class: 'stack' },
+        h('div', { class: 'card q-card' },
+          h('div', { class: 'q-num' }, String(i + 1)),
+          h('div', { class: 'q-body' },
+            h('p', { class: 'q-prompt break' }, videoName(q)),
+            h('p', { class: 'muted small' }, summary)),
+          h('div', { class: 'q-actions' },
+            h('button', { class: 'btn btn-quiet btn-small', type: 'button', 'aria-label': 'Move up', disabled: i === 0, onclick: () => move(-1) }, '↑'),
+            h('button', { class: 'btn btn-quiet btn-small', type: 'button', 'aria-label': 'Move down', disabled: i === questions.length - 1, onclick: () => move(1) }, '↓'),
+            h('button', {
+              class: 'btn btn-secondary btn-small', type: 'button',
+              onclick: () => {
+                if (editorSlot.firstChild) editorSlot.replaceChildren();
+                else editorSlot.replaceChildren(videoEditor(q, () => editorSlot.replaceChildren()));
+              },
+            }, 'Edit'),
+            h('button', {
+              class: 'btn btn-quiet btn-small danger-text', type: 'button',
+              onclick: async () => {
+                const warn = subCount ? ' Students’ recorded answers to this video will be deleted too.' : '';
+                if (!confirm(`Delete video ${i + 1}?${warn}`)) return;
+                await api.deleteQuestion(q); route();
+              },
+            }, 'Delete'))),
+        editorSlot));
+    });
+
+    return h('div', { class: 'stack' },
+      questions.length === 0
+        ? notice('info', 'Add the test videos in the order students should answer them. After each video the student records one answer.')
+        : null,
+      list,
+      addVideos(test, questions));
+  }
+
+  // Upload one or more video files at once; each becomes one item of the test.
+  function addVideos(test, questions) {
+    const last = questions[questions.length - 1];
+    const defaults = last || { max_plays: 2, prep_seconds: 15, answer_seconds: 120 };
+    const fileInput = h('input', { type: 'file', accept: 'video/*', multiple: true, id: 'add-files' });
+    const fileList = h('ul', { class: 'file-list small' });
+    const timing = timingInputs('add', defaults);
+    const msg = h('div');
+    const uploadBtn = h('button', { class: 'btn btn-primary', type: 'submit', disabled: true }, 'Add videos');
+    let files = [];
+
+    fileInput.addEventListener('change', () => {
+      msg.replaceChildren();
+      files = Array.from(fileInput.files)
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+      const tooBig = files.filter((f) => f.size > MAX_VIDEO_MB * 1024 * 1024);
+      if (tooBig.length) {
+        msg.append(notice('error', `Larger than ${MAX_VIDEO_MB} MB, so they will be skipped: ${tooBig.map((f) => f.name).join(', ')}`));
+        files = files.filter((f) => !tooBig.includes(f));
+      }
+      fileList.replaceChildren(...files.map((f) => h('li', null, f.name, h('span', { class: 'muted' }, ` · ${(f.size / 1048576).toFixed(1)} MB`))));
+      uploadBtn.disabled = files.length === 0;
+      uploadBtn.textContent = files.length > 1 ? `Add ${files.length} videos` : 'Add video';
+    });
+
+    const linkInput = h('input', { type: 'url', id: 'add-link', placeholder: 'https://… (.mp4 file or YouTube link)' });
+
+    async function addItems(items) {
+      const t = timing.values();
+      let pos = questions.length;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        let path = null;
+        if (it.file) {
+          uploadBtn.textContent = items.length > 1 ? `Uploading ${i + 1} of ${items.length}…` : 'Uploading…';
+          path = await api.uploadVideo(it.file);
+        }
+        await api.saveQuestion({
+          test_id: test.id, position: pos++, label: it.label,
+          video_path: path, video_url: it.url || null, ...t,
+        });
+      }
+    }
+
+    const form = h('form', {
+      class: 'card stack',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        if (!files.length) return;
+        uploadBtn.disabled = true; fileInput.disabled = true;
+        try {
+          await addItems(files.map((f) => ({ file: f, label: f.name })));
+          route();
+        } catch (err) {
+          msg.replaceChildren(notice('error', `Upload stopped: ${errorText(err)}`));
+          uploadBtn.disabled = false; fileInput.disabled = false; uploadBtn.textContent = 'Try again';
+        }
+      },
+    },
+    h('h2', { class: 'card-title' }, questions.length ? 'Add more videos' : 'Add videos'),
+    h('label', { for: 'add-files' }, `Video files — you can choose several at once (MP4, up to ${MAX_VIDEO_MB} MB each)`),
+    fileInput,
+    h('p', { class: 'muted small' }, 'They are added in file-name order, e.g. Q1-Q2 before Q3-Q4. You can reorder them afterwards.'),
+    fileList,
+    timing.el,
+    msg,
+    h('div', { class: 'btn-row' }, uploadBtn));
+
+    const linkMsg = h('div');
+    const linkForm = h('form', {
+      class: 'stack',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const url = linkInput.value.trim();
+        if (!/^https:\/\//i.test(url)) { linkMsg.replaceChildren(notice('error', 'The link must start with https://')); return; }
+        try { await addItems([{ url, label: '' }]); route(); }
+        catch (err) { linkMsg.replaceChildren(notice('error', errorText(err))); }
+      },
+    },
+    h('label', { for: 'add-link' }, 'Or add a video by link'),
+    h('div', { class: 'inline-form' }, linkInput, h('button', { class: 'btn btn-secondary', type: 'submit' }, 'Add link')),
+    h('p', { class: 'muted small' }, 'With a YouTube link the app cannot limit how many times students play the video.'),
+    linkMsg);
+
+    form.append(h('hr', { class: 'sep' }), linkForm);
+    return form;
+  }
+
+  function videoEditor(q, close) {
+    const name = h('input', { id: `e-name-${q.id}`, value: q.label || '', maxlength: '200', placeholder: 'Only you see this name' });
+    const fileInput = h('input', { type: 'file', accept: 'video/*', id: `e-file-${q.id}` });
+    const urlInput = h('input', { type: 'url', id: `e-url-${q.id}`, value: q.video_url || '' });
+    const preview = h('div', { class: 'video-preview' });
+    const timing = timingInputs(`e-${q.id}`, q);
+    const msg = h('div');
+    const saveBtn = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Save');
+
+    (async () => {
+      try {
+        const src = q.video_path ? await api.videoUrl(q.video_path) : null;
+        if (src) preview.append(h('video', { src, controls: true, playsinline: true, preload: 'metadata', class: 'video' }));
+      } catch (e) { preview.append(notice('error', 'Could not load the video preview.')); }
+    })();
+
+    return h('form', {
+      class: 'card stack editor',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        msg.replaceChildren();
+        const file = fileInput.files[0];
+        if (file && file.size > MAX_VIDEO_MB * 1024 * 1024) { msg.append(notice('error', `The video is larger than ${MAX_VIDEO_MB} MB.`)); return; }
+        if (q.video_url && !/^https:\/\//i.test(urlInput.value.trim())) { msg.append(notice('error', 'The link must start with https://')); return; }
+        saveBtn.disabled = true;
+        try {
+          let path = q.video_path;
+          let url = q.video_url ? urlInput.value.trim() : null;
+          if (file) {
+            saveBtn.textContent = 'Uploading…';
+            path = await api.uploadVideo(file);
+            url = null;
+          }
+          await api.saveQuestion({
+            ...q, ...timing.values(),
+            label: name.value.trim() || (file ? file.name : q.label),
+            video_path: path, video_url: url,
+          });
+          if (file && q.video_path) await api.deleteVideo(q.video_path);
+          route();
+        } catch (err) {
+          msg.append(notice('error', errorText(err)));
+          saveBtn.disabled = false; saveBtn.textContent = 'Save';
+        }
+      },
+    },
+    preview,
+    h('label', { for: name.id }, 'Name'), name,
+    q.video_url ? [h('label', { for: urlInput.id }, 'Video link'), urlInput] : null,
+    h('label', { for: fileInput.id }, q.video_url ? 'Or replace with an uploaded file' : 'Replace the video (optional)'), fileInput,
+    timing.el,
+    msg,
+    h('div', { class: 'btn-row' }, saveBtn, h('button', { class: 'btn btn-quiet', type: 'button', onclick: close }, 'Cancel')));
+  }
+
+  function testResults(test, questions, subs) {
+    if (subs.length === 0) {
+      return notice('info', test.published
+        ? 'No student has started this test yet.'
+        : 'No answers yet. Open the test to students so they can take it.');
+    }
+    const status = (s) => {
+      if (s.status !== 'submitted') return h('span', { class: 'pill' }, `In progress · ${s.answer_count}/${questions.length}`);
+      if (s.feedback_released) return h('span', { class: 'pill pill-on' }, 'Feedback sent');
+      return h('span', { class: 'pill pill-todo' }, 'To check');
+    };
+    return h('div', { class: 'stack' },
+      h('div', { class: 'table-wrap' },
+        h('table', { class: 'table' },
+          h('thead', null, h('tr', null,
+            h('th', null, 'Student'), h('th', null, 'Started'), h('th', null, 'Status'), h('th', null, 'Grade'), h('th', null, ''))),
+          h('tbody', null, subs.map((s) => h('tr', null,
+            h('td', null, h('strong', null, s.student_name)),
+            h('td', { class: 'small' }, fmtDate(s.started_at)),
+            h('td', null, status(s)),
+            h('td', null, s.grade || '—'),
+            h('td', { class: 'right' }, h('a', { class: 'btn btn-secondary btn-small', href: `#/teacher/submission/${s.id}` }, 'Open'))))))));
+  }
+
+  // ----- check one student's answers -----
+  async function viewTeacherSubmission(id) {
+    const teacher = await requireTeacher();
+    if (!teacher) return;
+    mount(teacherHeader(teacher), page(loading()));
+    let data, cls;
+    try {
+      data = await api.getSubmission(id);
+      cls = await api.getClass(data.test.class_id);
+    } catch (e) { return mount(teacherHeader(teacher), page(notice('error', errorText(e)))); }
+    const { submission: sub, answers, test, questions } = data;
+    const byQ = new Map(answers.map((a) => [a.question_id, a]));
+
+    const comments = new Map();
+    const answerCards = questions.map((q, i) => {
+      const a = byQ.get(q.id);
+      const audioSlot = h('div');
+      if (a) {
+        api.recordingUrl(a.audio_path).then((url) => {
+          audioSlot.replaceChildren(
+            audioPlayer(url),
+            h('a', { class: 'small', href: url, download: `${sub.student_name} - video ${i + 1}.${C.extForMime(a.mime_type)}` }, 'Download recording'));
+        }).catch((e) => audioSlot.replaceChildren(notice('error', `Recording could not be loaded: ${errorText(e)}`)));
+        audioSlot.append(loading('Loading recording…'));
+        const ta = h('textarea', { rows: '3', placeholder: 'Comment on this answer (the student will see it)', 'aria-label': `Comment on video ${i + 1}` });
+        ta.value = a.teacher_comment || '';
+        comments.set(a.id, ta);
+      }
+      return h('div', { class: 'card stack' },
+        h('p', { class: 'eyebrow' }, `Video ${i + 1}`, q.label ? ` · ${q.label}` : ''),
+        a ? [audioSlot, a.duration_seconds ? h('p', { class: 'muted small' }, `Length ${fmtTime(a.duration_seconds)}`) : null, comments.get(a.id)]
+          : h('p', { class: 'muted' }, 'Not answered.'));
+    });
+
+    const overall = h('textarea', { id: 'fb-overall', rows: '5', placeholder: 'General feedback: strengths, what to improve…' });
+    overall.value = sub.overall_feedback || '';
+    const grade = h('input', { id: 'fb-grade', value: sub.grade || '', maxlength: '40', placeholder: 'e.g. 85' });
+    const release = h('input', { type: 'checkbox', id: 'fb-release' });
+    release.checked = !!sub.feedback_released;
+    const msg = h('div');
+    const saveBtn = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Save feedback');
+
+    mount(teacherHeader(teacher), demoBanner(), page(
+      crumbs({ label: 'My classes', href: '#/teacher' }, { label: cls.name, href: `#/teacher/class/${cls.id}` },
+        { label: test.title, href: `#/teacher/test/${test.id}/results` }, { label: sub.student_name }),
+      h('div', { class: 'title-row' },
+        h('div', null,
+          h('h1', null, sub.student_name),
+          h('p', { class: 'muted small' },
+            sub.status === 'submitted' ? `Sent ${fmtDate(sub.submitted_at)}` : `Started ${fmtDate(sub.started_at)} — not finished`,
+            ' · Feedback code ', h('span', { class: 'mono' }, fmtCode(sub.feedback_code)))),
+        h('button', {
+          class: 'btn btn-quiet btn-small danger-text', type: 'button',
+          onclick: async () => {
+            if (!confirm(`Delete ${sub.student_name}'s answers? This cannot be undone.`)) return;
+            await api.deleteSubmission(id); go(`#/teacher/test/${test.id}/results`);
+          },
+        }, 'Delete')),
+      h('form', {
+        class: 'stack',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          msg.replaceChildren();
+          saveBtn.disabled = true;
+          try {
+            for (const [answerId, ta] of comments) await api.saveAnswerComment(answerId, ta.value.trim());
+            await api.saveFeedback(id, { overall_feedback: overall.value.trim(), grade: grade.value.trim(), feedback_released: release.checked });
+            msg.append(notice('success', release.checked
+              ? `Saved. The student can see it with code ${fmtCode(sub.feedback_code)}.`
+              : 'Saved. The student cannot see it until you tick “Show to the student”.'));
+          } catch (err) { msg.append(notice('error', errorText(err))); }
+          finally { saveBtn.disabled = false; }
+        },
+      },
+      ...answerCards,
+      h('div', { class: 'card stack sticky-feedback' },
+        h('h2', { class: 'card-title' }, 'Feedback'),
+        h('label', { for: 'fb-overall' }, 'General feedback'), overall,
+        h('label', { for: 'fb-grade' }, 'Grade (optional)'), grade,
+        h('label', { class: 'check' }, release, h('span', null, h('strong', null, 'Show to the student'),
+          h('br'), h('span', { class: 'muted small' }, 'They see it when they enter their feedback code.'))),
+        h('div', { class: 'btn-row' }, saveBtn),
+        msg))));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Router
+  // ---------------------------------------------------------------------------
+
+  function route() {
+    runCleanup();
+    const parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
+    const [a, b, c, d] = parts;
+    try {
+      if (!a) return viewHome();
+      if (a === 'join' && b) return viewJoin(b.toUpperCase());
+      if (a === 'take' && b) return viewTake(b);
+      if (a === 'done' && b) return viewDone(b);
+      if (a === 'feedback' && b) return viewFeedback(b.toUpperCase().replace(/[^A-Z0-9]/g, ''));
+      if (a === 'teacher') {
+        if (!b) return viewTeacherHome();
+        if (b === 'class' && c) return viewTeacherClass(c);
+        if (b === 'test' && c) return viewTeacherTest(c, d);
+        if (b === 'submission' && c) return viewTeacherSubmission(c);
+      }
+      viewHome();
+    } catch (e) {
+      mount(header(), page(notice('error', errorText(e))));
+    }
+  }
+
+  // Warn before leaving in the middle of a recording.
+  window.addEventListener('beforeunload', (e) => {
+    if (document.querySelector('.rec-dot')) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  async function boot() {
+    if (LIVE) {
+      if (!window.supabase || !window.supabase.createClient) {
+        root.replaceChildren(notice('error', 'Could not load the Supabase library. Check the internet connection and reload.'));
+        return;
+      }
+      api = C.createSupabaseApi(cfg.supabaseUrl, cfg.supabaseAnonKey);
+    } else {
+      api = C.createLocalApi();
+    }
+    window.addEventListener('hashchange', route);
+    route();
+  }
+
+  boot();
+})();
