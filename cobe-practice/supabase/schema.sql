@@ -443,3 +443,30 @@ drop policy if exists "teacher deletes recordings" on storage.objects;
 create policy "teacher deletes recordings" on storage.objects
   for delete to authenticated
   using (bucket_id = 'recordings' and public.owns_recording(name));
+
+-- ---------------------------------------------------------------------------
+-- Only one teacher account may exist. The first sign-up is accepted and
+-- confirmed at once (no email link needed); every later sign-up is refused.
+-- ---------------------------------------------------------------------------
+
+create or replace function public.only_first_teacher()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+begin
+  if exists (select 1 from auth.users) then
+    raise exception 'Teacher sign-up is closed';
+  end if;
+  new.email_confirmed_at := coalesce(new.email_confirmed_at, now());
+  return new;
+end;
+$$;
+
+revoke execute on function public.only_first_teacher() from public, anon, authenticated;
+
+drop trigger if exists only_first_teacher on auth.users;
+create trigger only_first_teacher
+  before insert on auth.users
+  for each row execute function public.only_first_teacher();

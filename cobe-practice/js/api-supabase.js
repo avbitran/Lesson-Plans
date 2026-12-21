@@ -27,7 +27,10 @@
       },
       async signUp(email, password) {
         const data = ok(await sb.auth.signUp({ email, password }));
-        return { needsConfirmation: !data.session };
+        if (data.session) return { needsConfirmation: false };
+        // The database confirms the first teacher at once, so try signing in.
+        const res = await sb.auth.signInWithPassword({ email, password });
+        return { needsConfirmation: !!res.error };
       },
       async signOut() { await sb.auth.signOut(); },
 

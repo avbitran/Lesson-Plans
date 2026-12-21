@@ -48,10 +48,9 @@ This repository is public, so GitHub Pages can host it for free:
 
 Netlify or Cloudflare Pages also work: just publish the `cobe-practice` folder.
 
-### 3. Create your teacher account, then lock sign-ups
+### 3. Create your teacher account
 
-1. Open the app, click **Teacher**, then **Create a teacher account**. Supabase emails you a confirmation link.
-2. Then, in Supabase, go to **Authentication → Sign In / Providers** and turn off **Allow new users to sign up**. Otherwise anyone who finds the site could create a teacher account and use your storage.
+Open the app, click **Teacher**, then **Create a teacher account**. The database accepts only this first account (no email confirmation needed) and refuses any later sign-up, so nobody else can create a teacher account.
 
 ## Limits of the free Supabase plan
 
