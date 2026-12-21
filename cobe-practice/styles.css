@@ -269,3 +269,11 @@ a.card.row-link:hover, .class-card:hover { border-color: var(--primary); }
 .file-list { margin: 0; padding-left: 1.2em; }
 .file-list:empty { display: none; }
 .sep { border: 0; border-top: 1px solid var(--border); margin: 8px 0; width: 100%; }
+
+.num-grid.one { grid-template-columns: minmax(0, 320px); }
+.video-el { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.video-el.locked { opacity: 0.35; pointer-events: none; }
+.video-lock { background: var(--info-bg); color: var(--info-text); border-radius: 10px; padding: 10px 14px; font-size: 0.9rem; text-align: center; }
+.recorder { gap: 12px; }
+.btn-record { min-width: 200px; }
+.rec-label.paused { color: var(--muted); }

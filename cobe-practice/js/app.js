@@ -269,16 +269,26 @@
   // Student: take a test
   // ---------------------------------------------------------------------------
 
-  async function viewTake(subId) {
-    mount(header(), page(loading('Loading the test…')));
+  // preview = { test, questions } when the teacher tries a test: same screens,
+  // nothing is sent to the server.
+  async function viewTake(subId, preview) {
     let s;
-    try { s = await api.getSession(subId); }
-    catch (e) { return mount(header(), page(notice('error', errorText(e)), h('a', { class: 'btn btn-secondary', href: '#/' }, 'Home'))); }
-    if (!s) return mount(header(), page(notice('error', 'This test could not be found.'), h('a', { class: 'btn btn-secondary', href: '#/' }, 'Home')));
-    if (s.status === 'submitted') return go(`#/done/${s.feedback_code}`);
+    if (preview) {
+      s = {
+        submission_id: null, feedback_code: '', student_name: 'Preview', status: 'in_progress',
+        test: preview.test, questions: preview.questions, answered: [],
+      };
+    } else {
+      mount(header(), page(loading('Loading the test…')));
+      try { s = await api.getSession(subId); }
+      catch (e) { return mount(header(), page(notice('error', errorText(e)), h('a', { class: 'btn btn-secondary', href: '#/' }, 'Home'))); }
+      if (!s) return mount(header(), page(notice('error', 'This test could not be found.'), h('a', { class: 'btn btn-secondary', href: '#/' }, 'Home')));
+      if (s.status === 'submitted') return go(`#/done/${s.feedback_code}`);
+    }
 
     const answered = new Set(s.answered);
     const total = s.questions.length;
+    const previewAnswers = [];
     let mic = null;
     let meterRaf = 0;
     cleanup.push(() => {
@@ -286,29 +296,31 @@
       if (mic) mic.close();
     });
 
-    // Resources made for one exam step (video element, timers) are released
+    // Resources made for one exam step (video, recorder, timers) are released
     // when the next step is shown; resources for the whole test on leaving.
     let stepFns = [];
     let pendingFns = [];
     const onStepEnd = (fn) => pendingFns.push(fn);
-    cleanup.push(() => { stepFns.concat(pendingFns).forEach((fn) => fn()); });
+    cleanup.push(() => { stepFns.concat(pendingFns).forEach((fn) => { try { fn(); } catch (e) { /* ignore */ } }); });
+
+    const backToTest = preview ? h('a', { class: 'btn btn-quiet btn-small', href: `#/teacher/test/${preview.test.id}` }, 'Exit preview') : null;
 
     const shell = (stepLabel, ...body) => {
       const prev = stepFns;
       stepFns = pendingFns;
       pendingFns = [];
       prev.forEach((fn) => { try { fn(); } catch (e) { /* ignore */ } });
-      showStep(stepLabel, ...body);
+      mount(
+        header({ teacher: !!preview, right: preview ? backToTest : h('span', { class: 'muted small' }, s.student_name) }),
+        preview ? h('div', { class: 'demo-banner' }, h('strong', null, 'Preview'), ' — this is what students see. Nothing is saved.') : null,
+        page(
+          h('div', { class: 'exam-head' },
+            h('p', { class: 'eyebrow' }, s.test.title),
+            stepLabel ? h('p', { class: 'step' }, stepLabel) : null,
+            total ? h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': String(total), 'aria-valuenow': String(answered.size) },
+              h('span', { style: `width:${(answered.size / total) * 100}%` })) : null),
+          ...body));
     };
-    const showStep = (stepLabel, ...body) => mount(
-      header({ right: h('span', { class: 'muted small' }, s.student_name) }),
-      page(
-        h('div', { class: 'exam-head' },
-          h('p', { class: 'eyebrow' }, s.test.title),
-          stepLabel ? h('p', { class: 'step' }, stepLabel) : null,
-          total ? h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': String(total), 'aria-valuenow': String(answered.size) },
-            h('span', { style: `width:${(answered.size / total) * 100}%` })) : null),
-        ...body));
 
     function meter() {
       const bar = h('span');
@@ -352,11 +364,11 @@
         h('div', { class: 'card stack' },
           h('h2', { class: 'card-title' }, 'How it works'),
           h('ol', { class: 'steps' },
-            h('li', null, 'Watch the video. Listen carefully to the question. You can play each video a limited number of times.'),
-            h('li', null, 'You get a short time to think.'),
-            h('li', null, 'Recording starts automatically. Speak clearly, then press “Finish answer”.')),
+            h('li', null, 'Watch the video and listen to the question. You can watch it as many times as you like.'),
+            h('li', null, 'Press “Record” and answer. You can pause once and continue, or start again from the beginning.'),
+            h('li', null, 'Listen to your answer, then press “Submit answer”.')),
           h('p', { class: 'muted small' }, 'Use headphones if you can, and find a quiet place.')),
-        h('div', { class: 'card stack' },
+        preview ? null : h('div', { class: 'card stack' },
           h('p', { class: 'small muted' }, 'Your feedback code (write it down):'),
           h('p', { class: 'code-display' }, fmtCode(s.feedback_code))),
         problem ? notice('error', problem) : startBtn,
@@ -376,24 +388,31 @@
     function nextQuestion() {
       const idx = s.questions.findIndex((q) => !answered.has(q.id));
       if (idx === -1) return finish();
-      watch(idx);
+      answerScreen(idx);
     }
 
-    // ----- watch the video -----
-    async function watch(idx) {
+    // ----- one video + its answer, on one screen -----
+    async function answerScreen(idx) {
       const q = s.questions[idx];
-      const label = `Video ${idx + 1} of ${total}`;
-      const goOn = h('button', { class: 'btn btn-primary btn-block btn-large', type: 'button', onclick: () => prep(idx) },
-        q.prep_seconds ? 'I’m ready — start thinking time' : 'I’m ready to answer');
+      const limit = q.answer_seconds;
 
-      let media = null;
+      // Video: free to replay, but locked while recording so its sound
+      // does not end up in the answer.
+      let video = null;
+      let media;
+      const lockNote = h('div', { class: 'video-lock', hidden: true }, 'The video is paused while you record. Pause or stop the recording to watch it again.');
       const yt = q.video_url && youtubeId(q.video_url);
-
       if (q.video_path || (q.video_url && !yt)) {
-        let src;
-        try { src = q.video_path ? await api.videoUrl(q.video_path) : q.video_url; }
-        catch (e) { src = null; }
-        media = src ? limitedVideo(src, q.max_plays, goOn) : notice('error', 'The video could not be loaded. Tell your teacher.');
+        let src = null;
+        try { src = q.video_path ? await api.videoUrl(q.video_path) : q.video_url; } catch (e) { /* shown below */ }
+        if (src) {
+          video = h('video', { src, controls: true, playsinline: true, 'webkit-playsinline': true, preload: 'auto', controlslist: 'nodownload', class: 'video-el' });
+          video.addEventListener('play', () => { if (state === 'recording') video.pause(); });
+          onStepEnd(() => { video.pause(); video.removeAttribute('src'); video.load(); });
+          media = h('div', { class: 'video-frame' }, video);
+        } else {
+          media = notice('error', 'The video could not be loaded. Tell your teacher.');
+        }
       } else if (yt) {
         media = h('div', { class: 'video-frame' },
           h('iframe', {
@@ -401,168 +420,154 @@
             title: 'Question video', allow: 'autoplay; encrypted-media; picture-in-picture', allowfullscreen: true,
           }));
       }
-
-      shell(label,
-        media,
-        h('p', { class: 'muted small center' },
-          q.prep_seconds ? `Then you get ${q.prep_seconds} seconds to think and up to ${fmtTime(q.answer_seconds)} to answer.`
-            : `You will have up to ${fmtTime(q.answer_seconds)} to answer.`),
-        goOn);
-    }
-
-    function limitedVideo(src, maxPlays, continueBtn) {
-      let plays = 0;
-      const unlimited = !maxPlays;
-      const video = h('video', { src, playsinline: true, 'webkit-playsinline': true, preload: 'auto', class: 'video' });
-      const bar = h('span');
-      const btn = h('button', { class: 'btn btn-primary', type: 'button' }, 'Play video');
-      const left = h('span', { class: 'muted small' });
-      const err = h('div');
-      continueBtn.disabled = true;
-
-      const playsLeft = () => (unlimited ? Infinity : maxPlays - plays);
-      const refresh = () => {
-        const n = playsLeft();
-        left.textContent = unlimited ? '' : (n > 0 ? `Plays left: ${n}` : 'No plays left');
-        btn.disabled = !video.paused || n <= 0;
-        btn.textContent = plays === 0 ? 'Play video' : 'Play again';
+      const setVideoLocked = (locked) => {
+        if (!video) return;
+        if (locked) video.pause();
+        video.controls = !locked;
+        video.classList.toggle('locked', locked);
+        lockNote.hidden = !locked;
       };
 
-      btn.addEventListener('click', async () => {
-        if (playsLeft() <= 0) return;
-        err.replaceChildren();
-        try {
-          video.currentTime = 0;
-          await video.play();
-          plays += 1;
-          continueBtn.disabled = true;
-          refresh();
-        } catch (e) {
-          err.append(notice('error', 'The video would not play. Check your connection and try again.'));
-        }
+      // Recorder state machine: idle → recording ⇄ paused → done → (submit)
+      let state = 'idle';
+      let rec = null;
+      let pausesLeft = 1;
+      let result = null;
+      let tick = null;
+      let audioUrl = null;
+      const panel = h('div', { class: 'card stack center recorder' });
+      const stopTick = () => { if (tick) { clearInterval(tick); tick = null; } };
+      onStepEnd(() => {
+        stopTick();
+        if (rec) rec.discard();
+        if (audioUrl) URL.revokeObjectURL(audioUrl);
       });
-      video.addEventListener('timeupdate', () => {
-        if (video.duration) bar.style.width = `${(video.currentTime / video.duration) * 100}%`;
-      });
-      video.addEventListener('ended', () => { continueBtn.disabled = false; refresh(); });
-      video.addEventListener('pause', refresh);
-      video.addEventListener('error', () => {
-        err.replaceChildren(notice('error', 'The video could not be loaded. You can still answer the question.'));
-        continueBtn.disabled = false;
-      });
-      // No pausing or seeking — like the real exam.
-      video.addEventListener('click', (e) => e.preventDefault());
-      onStepEnd(() => { video.pause(); video.removeAttribute('src'); video.load(); });
-      refresh();
 
-      return h('div', { class: 'stack' },
-        h('div', { class: 'video-frame' }, video),
-        h('div', { class: 'video-bar', 'aria-hidden': 'true' }, bar),
-        h('div', { class: 'video-controls' }, btn, left),
-        err);
-    }
+      const btn = (cls, text, onclick) => h('button', { class: `btn ${cls}`, type: 'button', onclick }, text);
 
-    // ----- thinking time -----
-    function prep(idx) {
-      const q = s.questions[idx];
-      if (!q.prep_seconds) return record(idx);
-      let remaining = q.prep_seconds;
-      const count = h('p', { class: 'countdown' }, fmtTime(remaining));
-      const t = setInterval(() => {
-        remaining -= 1;
-        count.textContent = fmtTime(remaining);
-        if (remaining <= 0) { clearInterval(t); record(idx); }
-      }, 1000);
-      onStepEnd(() => clearInterval(t));
-      shell(`Video ${idx + 1} of ${total} · Thinking time`,
-        h('div', { class: 'card center stack' },
-          h('p', { class: 'muted' }, 'Think about your answer. Recording starts in'),
-          count),
-        h('button', {
-          class: 'btn btn-secondary btn-block', type: 'button',
-          onclick: () => { clearInterval(t); record(idx); },
-        }, 'Start speaking now'));
-    }
-
-    // ----- recording -----
-    function record(idx) {
-      const q = s.questions[idx];
-      let rec;
-      try { rec = C.startRecording(mic); }
-      catch (e) {
-        return shell(null, notice('error', `Recording could not start: ${errorText(e)}`),
-          h('button', { class: 'btn btn-primary', type: 'button', onclick: () => record(idx) }, 'Try again'));
+      function startOver() {
+        if (state !== 'idle' && !confirm('Delete this recording and start again from the beginning?')) return;
+        stopTick();
+        if (rec) { rec.discard(); rec = null; }
+        result = null;
+        pausesLeft = 1;
+        render('idle');
       }
-      const time = h('p', { class: 'countdown recording' }, fmtTime(q.answer_seconds));
-      let stopped = false;
-      const stop = async () => {
-        if (stopped) return;
-        stopped = true;
-        clearInterval(t);
-        stopBtn.disabled = true;
-        try {
-          const result = await rec.stop();
-          upload(idx, result);
-        } catch (e) {
-          shell(null, notice('error', `Recording failed: ${errorText(e)}`),
-            h('button', { class: 'btn btn-primary', type: 'button', onclick: () => record(idx) }, 'Record again'));
-        }
-      };
-      const t = setInterval(() => {
-        const left = q.answer_seconds - rec.elapsed();
-        time.textContent = fmtTime(left);
-        time.classList.toggle('warn', left <= 15);
-        if (left <= 0) stop();
-      }, 250);
-      onStepEnd(() => clearInterval(t));
-      const stopBtn = h('button', { class: 'btn btn-danger btn-block btn-large', type: 'button', onclick: stop }, 'Finish answer');
 
-      shell(`Video ${idx + 1} of ${total} · Recording`,
-        h('div', { class: 'card center stack' },
-          h('p', { class: 'rec-label' }, h('span', { class: 'rec-dot', 'aria-hidden': 'true' }), 'Recording — answer the question now'),
-          h('p', { class: 'muted small' }, 'Time left'),
-          time,
-          meter()),
-        stopBtn);
-    }
-
-    // ----- upload -----
-    async function upload(idx, result) {
-      const q = s.questions[idx];
-      const msg = h('div');
-      shell(`Video ${idx + 1} of ${total}`, h('div', { class: 'card' }, loading('Saving your answer…')), msg);
-      try {
-        await api.uploadRecording(s.submission_id, q.id, result.blob, result.mime, result.duration);
-        answered.add(q.id);
-        if (s.test.allow_retry) return review(idx, result);
-        nextQuestion();
-      } catch (e) {
-        const text = errorText(e);
-        if (/already answered/i.test(text)) { answered.add(q.id); return nextQuestion(); }
-        shell(`Video ${idx + 1} of ${total}`,
-          notice('error', `Your answer was not saved: ${text}`),
-          h('p', { class: 'muted' }, 'Your recording is still on this device. Check the internet and try again.'),
-          h('button', { class: 'btn btn-primary btn-block btn-large', type: 'button', onclick: () => upload(idx, result) }, 'Try saving again'));
+      function startRecording() {
+        try { rec = C.startRecording(mic); }
+        catch (e) { panel.replaceChildren(notice('error', `Recording could not start: ${errorText(e)}`), btn('btn-primary', 'Try again', () => render('idle'))); return; }
+        render('recording');
       }
-    }
 
-    // ----- optional review (when the teacher allows re-recording) -----
-    function review(idx, result) {
-      const url = URL.createObjectURL(result.blob);
-      cleanup.push(() => URL.revokeObjectURL(url));
-      shell(`Video ${idx + 1} of ${total} · Saved`,
-        notice('success', 'Your answer was saved.'),
-        h('div', { class: 'card stack' },
+      async function stopRecording() {
+        stopTick();
+        const r = rec;
+        rec = null;
+        panel.replaceChildren(loading('Finishing the recording…'));
+        try {
+          result = await r.stop();
+          render('done');
+        } catch (e) {
+          panel.replaceChildren(notice('error', `Recording failed: ${errorText(e)}`), btn('btn-primary', 'Record again', () => render('idle')));
+        }
+      }
+
+      function timeLeftText() { return fmtTime(limit - (rec ? rec.elapsed() : 0)); }
+
+      function render(next) {
+        state = next;
+        stopTick();
+        panel.toggleAttribute('data-unsaved', state !== 'idle');
+        setVideoLocked(state === 'recording');
+
+        if (state === 'idle') {
+          panel.replaceChildren(
+            h('p', { class: 'muted' }, `When you are ready, press Record. You have up to ${fmtTime(limit)}.`),
+            btn('btn-danger btn-large btn-record', '● Record', startRecording));
+          return;
+        }
+
+        if (state === 'recording' || state === 'paused') {
+          const time = h('p', { class: 'countdown recording' }, timeLeftText());
+          const update = () => {
+            const left = limit - rec.elapsed();
+            time.textContent = fmtTime(left);
+            time.classList.toggle('warn', left <= 15 && state === 'recording');
+            if (left <= 0) stopRecording();
+          };
+          if (state === 'recording') tick = setInterval(update, 250);
+
+          const pauseBtn = state === 'recording'
+            ? (pausesLeft > 0 && rec.canPause
+              ? btn('btn-secondary', 'Ⅱ Pause', () => { rec.pause(); pausesLeft -= 1; render('paused'); })
+              : null)
+            : btn('btn-primary', '● Continue recording', () => { rec.resume(); render('recording'); });
+
+          panel.replaceChildren(
+            state === 'recording'
+              ? h('p', { class: 'rec-label' }, h('span', { class: 'rec-dot', 'aria-hidden': 'true' }), 'Recording')
+              : h('p', { class: 'rec-label paused' }, 'Paused — you can watch the video again'),
+            h('p', { class: 'muted small' }, 'Time left'),
+            time,
+            state === 'recording' ? meter() : h('div', { class: 'meter-space' }),
+            h('div', { class: 'btn-row center' },
+              pauseBtn,
+              btn('btn-primary', '■ Stop', stopRecording)),
+            h('p', { class: 'muted small' },
+              state === 'recording' && pausesLeft === 0 ? 'You already used your pause. ' : '',
+              state === 'recording' && pausesLeft > 0 ? 'You can pause once. ' : ''),
+            btn('btn-quiet btn-small', '↺ Start again from the beginning', startOver));
+          return;
+        }
+
+        // done: listen back, then submit or start again
+        if (audioUrl) URL.revokeObjectURL(audioUrl);
+        audioUrl = URL.createObjectURL(result.blob);
+        const submitBtn = btn('btn-primary btn-block btn-large', idx === total - 1 && answered.size === total - 1 ? 'Submit answer and finish' : 'Submit answer', submit);
+        const msg = h('div');
+        panel.replaceChildren(
           h('p', { class: 'card-title' }, 'Listen to your answer'),
-          audioPlayer(url)),
-        h('div', { class: 'btn-row' },
-          h('button', { class: 'btn btn-secondary', type: 'button', onclick: () => prep(idx) }, 'Record again'),
-          h('button', { class: 'btn btn-primary', type: 'button', onclick: () => nextQuestion() },
-            answered.size >= total ? 'Finish the test' : 'Next video')));
+          audioPlayer(audioUrl),
+          h('p', { class: 'muted small' }, `Length ${fmtTime(Math.floor(result.duration))}`),
+          submitBtn,
+          btn('btn-secondary btn-block', '↺ Record again from the beginning', startOver),
+          msg);
+
+        async function submit() {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Saving your answer…';
+          msg.replaceChildren();
+          try {
+            if (preview) previewAnswers[idx] = result;
+            else await api.uploadRecording(s.submission_id, q.id, result.blob, result.mime, result.duration);
+            answered.add(q.id);
+            panel.removeAttribute('data-unsaved');
+            nextQuestion();
+          } catch (e) {
+            const text = errorText(e);
+            if (/already answered/i.test(text)) { answered.add(q.id); return nextQuestion(); }
+            msg.append(notice('error', `Your answer was not saved: ${text} Your recording is still here — check the internet and press Submit again.`));
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Submit answer';
+          }
+        }
+      }
+
+      render('idle');
+      shell(`Video ${idx + 1} of ${total}`, media, lockNote, panel);
     }
 
     // ----- finish -----
     async function finish() {
+      if (preview) {
+        return shell('End of preview',
+          notice('success', 'This is where a student would get their feedback code. Nothing was saved.'),
+          h('div', { class: 'stack' }, s.questions.map((q, i) => h('div', { class: 'card stack' },
+            h('p', { class: 'eyebrow' }, `Your answer to video ${i + 1}`),
+            previewAnswers[i] ? audioPlayer(URL.createObjectURL(previewAnswers[i].blob)) : h('p', { class: 'muted' }, 'No answer.')))),
+          h('a', { class: 'btn btn-primary', href: `#/teacher/test/${preview.test.id}` }, 'Back to the test'));
+      }
       shell('Finishing', h('div', { class: 'card' }, loading('Sending your test to the teacher…')));
       try {
         const code = await api.finishSubmission(s.submission_id);
@@ -575,7 +580,7 @@
     }
 
     if (total === 0) {
-      return shell(null, notice('info', 'This test has no videos yet. Ask your teacher.'));
+      return shell(null, notice('info', preview ? 'This test has no videos yet.' : 'This test has no videos yet. Ask your teacher.'));
     }
     intro();
   }
@@ -862,7 +867,9 @@
         h('div', null,
           h('h1', null, test.title),
           h('span', { class: `pill ${test.published ? 'pill-on' : ''}` }, test.published ? `Open to students · class code ${cls.join_code}` : 'Hidden from students')),
-        publishBtn),
+        h('div', { class: 'btn-row' },
+          h('a', { class: 'btn btn-secondary', href: `#/teacher/preview/${id}` }, '▶ Preview as student'),
+          publishBtn)),
       tabs,
       body));
   }
@@ -871,24 +878,19 @@
     const title = h('input', { id: 's-title', value: test.title, maxlength: '200' });
     const instr = h('textarea', { id: 's-instr', rows: '4', placeholder: 'Shown to students before they start (optional).' });
     instr.value = test.instructions || '';
-    const retry = h('input', { type: 'checkbox', id: 's-retry' });
-    retry.checked = !!test.allow_retry;
     const msg = h('div');
     return h('form', {
       class: 'card stack',
       onsubmit: async (e) => {
         e.preventDefault();
         try {
-          await api.updateTest(test.id, { title: title.value.trim() || test.title, instructions: instr.value.trim(), allow_retry: retry.checked });
+          await api.updateTest(test.id, { title: title.value.trim() || test.title, instructions: instr.value.trim() });
           msg.replaceChildren(notice('success', 'Saved.'));
         } catch (err) { msg.replaceChildren(notice('error', errorText(err))); }
       },
     },
     h('label', { for: 's-title' }, 'Test title'), title,
     h('label', { for: 's-instr' }, 'Instructions for students'), instr,
-    h('label', { class: 'check' }, retry,
-      h('span', null, h('strong', null, 'Let students listen to and re-record each answer'),
-        h('br'), h('span', { class: 'muted small' }, 'Off = like the real exam: one recording per video.'))),
     h('div', { class: 'btn-row' },
       h('button', { class: 'btn btn-primary', type: 'submit' }, 'Save settings'),
       h('button', {
@@ -904,17 +906,15 @@
   const MAX_VIDEO_MB = 50;
 
   function timingInputs(prefix, q) {
-    const num = (id, val, min, max) => h('input', { type: 'number', id, value: String(val), min: String(min), max: String(max), inputmode: 'numeric' });
-    const plays = num(`${prefix}-plays`, q.max_plays, 0, 10);
-    const prep = num(`${prefix}-prep`, q.prep_seconds, 0, 600);
-    const ans = num(`${prefix}-ans`, q.answer_seconds, 10, 900);
-    const clamp = (el, min, max) => Math.min(max, Math.max(min, parseInt(el.value, 10) || 0));
+    const ans = h('input', { type: 'number', id: `${prefix}-ans`, value: String(q.answer_seconds), min: '10', max: '900', inputmode: 'numeric' });
     return {
-      el: h('div', { class: 'num-grid' },
-        h('div', null, h('label', { for: plays.id }, 'Times the video can be played'), plays, h('p', { class: 'muted small' }, '0 = unlimited')),
-        h('div', null, h('label', { for: prep.id }, 'Thinking time (seconds)'), prep, h('p', { class: 'muted small' }, '0 = record right after the video')),
-        h('div', null, h('label', { for: ans.id }, 'Answer time limit (seconds)'), ans, h('p', { class: 'muted small' }, 'Recording stops by itself'))),
-      values: () => ({ max_plays: clamp(plays, 0, 10), prep_seconds: clamp(prep, 0, 600), answer_seconds: clamp(ans, 10, 900) }),
+      el: h('div', { class: 'num-grid one' },
+        h('div', null, h('label', { for: ans.id }, 'Answer time limit (seconds)'), ans,
+          h('p', { class: 'muted small' }, 'Recording stops by itself at this limit. Pauses do not count.'))),
+      values: () => ({
+        answer_seconds: Math.min(900, Math.max(10, parseInt(ans.value, 10) || 0)),
+        max_plays: 0, prep_seconds: 0,
+      }),
     };
   }
 
@@ -929,9 +929,7 @@
     questions.forEach((q, i) => {
       const summary = [
         q.video_url ? (youtubeId(q.video_url) ? 'YouTube link' : 'Video link') : 'Uploaded video',
-        q.max_plays ? `${q.max_plays} play${q.max_plays === 1 ? '' : 's'}` : 'unlimited plays',
-        `${q.prep_seconds}s to think`,
-        `${fmtTime(q.answer_seconds)} to answer`,
+        `up to ${fmtTime(q.answer_seconds)} to answer`,
       ].join(' · ');
       const move = async (dir) => {
         const ids = questions.map((x) => x.id);
@@ -978,7 +976,7 @@
   // Upload one or more video files at once; each becomes one item of the test.
   function addVideos(test, questions) {
     const last = questions[questions.length - 1];
-    const defaults = last || { max_plays: 2, prep_seconds: 15, answer_seconds: 120 };
+    const defaults = last || { answer_seconds: 120 };
     const fileInput = h('input', { type: 'file', accept: 'video/*', multiple: true, id: 'add-files' });
     const fileList = h('ul', { class: 'file-list small' });
     const timing = timingInputs('add', defaults);
@@ -1056,7 +1054,7 @@
     },
     h('label', { for: 'add-link' }, 'Or add a video by link'),
     h('div', { class: 'inline-form' }, linkInput, h('button', { class: 'btn btn-secondary', type: 'submit' }, 'Add link')),
-    h('p', { class: 'muted small' }, 'With a YouTube link the app cannot limit how many times students play the video.'),
+    h('p', { class: 'muted small' }, 'With a YouTube link the video is not locked while the student records, so uploading the file is better.'),
     linkMsg);
 
     form.append(h('hr', { class: 'sep' }), linkForm);
@@ -1142,6 +1140,17 @@
             h('td', { class: 'right' }, h('a', { class: 'btn btn-secondary btn-small', href: `#/teacher/submission/${s.id}` }, 'Open'))))))));
   }
 
+  // ----- try a test as a student would -----
+  async function viewTeacherPreview(id) {
+    const teacher = await requireTeacher();
+    if (!teacher) return;
+    mount(teacherHeader(teacher), page(loading()));
+    let test, questions;
+    try { [test, questions] = await Promise.all([api.getTest(id), api.listQuestions(id)]); }
+    catch (e) { return mount(teacherHeader(teacher), page(notice('error', errorText(e)))); }
+    viewTake(null, { test, questions });
+  }
+
   // ----- check one student's answers -----
   async function viewTeacherSubmission(id) {
     const teacher = await requireTeacher();
@@ -1172,7 +1181,7 @@
       }
       return h('div', { class: 'card stack' },
         h('p', { class: 'eyebrow' }, `Video ${i + 1}`, q.label ? ` · ${q.label}` : ''),
-        a ? [audioSlot, a.duration_seconds ? h('p', { class: 'muted small' }, `Length ${fmtTime(a.duration_seconds)}`) : null, comments.get(a.id)]
+        a ? [audioSlot, a.duration_seconds ? h('p', { class: 'muted small' }, `Length ${fmtTime(Math.floor(a.duration_seconds))}`) : null, comments.get(a.id)]
           : h('p', { class: 'muted' }, 'Not answered.'));
     });
 
@@ -1246,6 +1255,7 @@
         if (b === 'class' && c) return viewTeacherClass(c);
         if (b === 'test' && c) return viewTeacherTest(c, d);
         if (b === 'submission' && c) return viewTeacherSubmission(c);
+        if (b === 'preview' && c) return viewTeacherPreview(c);
       }
       viewHome();
     } catch (e) {
@@ -1255,7 +1265,7 @@
 
   // Warn before leaving in the middle of a recording.
   window.addEventListener('beforeunload', (e) => {
-    if (document.querySelector('.rec-dot')) { e.preventDefault(); e.returnValue = ''; }
+    if (document.querySelector('[data-unsaved]')) { e.preventDefault(); e.returnValue = ''; }
   });
 
   async function boot() {

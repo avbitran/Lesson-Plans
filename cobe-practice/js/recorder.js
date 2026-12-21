@@ -75,7 +75,8 @@
     };
   }
 
-  // Records one answer from an open mic. Resolves {blob, mime, duration} on stop().
+  // Records one answer from an open mic. stop() resolves {blob, mime, duration};
+  // duration and elapsed() leave out the time spent paused.
   function startRecording(mic) {
     const preferred = pickMime();
     const opts = { audioBitsPerSecond: 48000 };
@@ -84,26 +85,50 @@
     try { rec = new MediaRecorder(mic.stream, opts); } catch (e) { rec = new MediaRecorder(mic.stream); }
 
     const chunks = [];
-    const started = performance.now();
+    let recorded = 0;                 // seconds recorded before the current run
+    let runStart = performance.now(); // null while paused
+    let discarded = false;
     let resolveDone, rejectDone;
     const done = new Promise((res, rej) => { resolveDone = res; rejectDone = rej; });
+    done.catch(() => {});
+
+    const elapsed = () => recorded + (runStart == null ? 0 : (performance.now() - runStart) / 1000);
 
     rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
     rec.onerror = (e) => rejectDone(e.error || new Error('Recording failed'));
     rec.onstop = () => {
+      if (discarded) return;
       const mime = rec.mimeType || preferred || 'audio/webm';
-      const blob = new Blob(chunks, { type: mime });
-      resolveDone({ blob, mime, duration: (performance.now() - started) / 1000 });
+      resolveDone({ blob: new Blob(chunks, { type: mime }), mime, duration: elapsed() });
     };
     rec.start(1000);
 
     return {
-      elapsed: () => (performance.now() - started) / 1000,
+      elapsed,
+      canPause: typeof rec.pause === 'function',
+      pause() {
+        if (rec.state !== 'recording') return;
+        rec.pause();
+        recorded = elapsed();
+        runStart = null;
+      },
+      resume() {
+        if (rec.state !== 'paused') return;
+        rec.resume();
+        runStart = performance.now();
+      },
       stop() {
-        if (rec.state !== 'inactive') rec.stop();
+        if (rec.state !== 'inactive') {
+          recorded = elapsed();
+          runStart = null;
+          rec.stop();
+        }
         return done;
       },
-      done,
+      discard() {
+        discarded = true;
+        if (rec.state !== 'inactive') rec.stop();
+      },
     };
   }
 

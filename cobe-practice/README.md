@@ -8,15 +8,15 @@ A small web app for COBE practice. Students open it on a phone or PC, watch your
 
 1. Create a **class**. It gets a 6-character class code, e.g. `K7QM3X`.
 2. Create a **test** in the class and upload its videos (several at once is fine; they are ordered by file name, e.g. `Q1-Q2` before `Q3-Q4`).
-3. For each video set how many times it can be played, the thinking time, and the answer time limit.
-4. Click **Open to students**.
+3. For each video set the answer time limit.
+4. Click **▶ Preview as student** to try the test exactly as students will see it (nothing is saved), then click **Open to students**.
 5. Under **Student answers**, listen to each recording, write comments, a general note and a grade, tick **Show to the student**, and save.
 
 **Students (phone or PC, no account):**
 
 1. Type the class code (or open the class link you share), type their name, pick the test.
 2. Allow the microphone and check that it works.
-3. For each video: play it (limited plays, no pausing or skipping), get the thinking time, then recording starts by itself and stops at the time limit or when they press **Finish answer**.
+3. For each video, on one screen: watch the video as many times as they like, press **Record**, and answer. They can pause once and continue, and they can always start again from the beginning. The video is locked while recording so its sound doesn't end up in the answer. Recording stops at the time limit (pauses don't count). They listen to their answer and press **Submit answer**.
 4. At the end they get a **feedback code**, e.g. `GBUB-N6ZU`. It is also saved on their device. With it they can see your feedback once you release it.
 
 If a student's phone loses connection in the middle, they can enter the feedback code on the home page and continue from the video where they stopped.
@@ -62,8 +62,7 @@ Open the app, click **Teacher**, then **Create a teacher account**. The database
 
 - **Phones:** students need an up-to-date browser. On iPhone that means iOS 14.3 or newer (Safari or Chrome). The first time, the browser asks for microphone permission.
 - **Recordings** are saved as `.webm` (Chrome, Android, Edge, Firefox) or `.m4a` (iPhone, Safari). Both play in Chrome, Edge and Firefox on a PC. Each answer has a **Download recording** link.
-- **Re-recording:** by default students get one recording per video, like the real exam. Under the test's **Settings** you can let them listen to their answer and record it again.
-- **YouTube links** can be used instead of uploads, but then the app cannot limit how many times the video is played.
+- **YouTube links** can be used instead of uploads, but the video is not locked while the student records.
 - **Codes:** class codes and feedback codes avoid look-alike characters (no `0/O` or `1/I`), and lowercase or a missing dash is accepted.
 
 ## Files
