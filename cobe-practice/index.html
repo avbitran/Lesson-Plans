@@ -6,35 +6,44 @@
   <meta name="theme-color" content="#1f4e79">
   <meta name="description" content="Practise for the COBE: watch a video, record your answer, get feedback from your teacher.">
   <title>COBE Practice</title>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=202612211158">
 </head>
 <body>
   <main id="app" aria-live="polite">
+    <div class="page" id="boot-msg"><p class="loading"><span class="spinner" aria-hidden="true"></span>Loading…</p></div>
     <noscript>This app needs JavaScript. Please turn it on in your browser.</noscript>
   </main>
 
-  <script src="config.js"></script>
-  <script src="js/recorder.js"></script>
-  <script src="js/api-local.js"></script>
-  <script src="js/api-supabase.js"></script>
+  <script src="config.js?v=202612211158"></script>
+  <script src="js/recorder.js?v=202612211158"></script>
+  <script src="js/api-local.js?v=202612211158"></script>
+  <script src="js/api-supabase.js?v=202612211158"></script>
   <script>
     // Load the Supabase library only when the app is connected to Supabase.
     (function () {
       var cfg = window.COBE_CONFIG || {};
       function loadApp() {
         var s = document.createElement('script');
-        s.src = 'js/app.js';
+        s.src = 'js/app.js?v=202612211158';
         document.body.appendChild(s);
       }
       if (cfg.supabaseUrl && cfg.supabaseAnonKey) {
         var lib = document.createElement('script');
-        lib.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js';
+        lib.src = 'vendor/supabase-js-2.45.4.js';
         lib.onload = loadApp;
         lib.onerror = loadApp; // app.js shows a clear error if the library is missing
         document.body.appendChild(lib);
       } else {
         loadApp();
       }
+      // If the app has not started after 20 seconds, say so instead of spinning forever.
+      setTimeout(function () {
+        var msg = document.getElementById('boot-msg');
+        if (msg) {
+          msg.innerHTML = '<div class="notice notice-error">The app did not start. Check the internet connection, then ' +
+            '<a href="javascript:location.reload()">reload the page</a>.</div>';
+        }
+      }, 20000);
     })();
   </script>
 </body>

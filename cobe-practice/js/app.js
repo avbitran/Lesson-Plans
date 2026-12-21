@@ -53,7 +53,7 @@
   function errorText(e) {
     const msg = (e && e.message) || String(e);
     if (/Database error saving new user|sign-up is closed/i.test(msg)) return 'Teacher sign-up is closed. Use “I already have an account” to sign in.';
-    if (/Failed to fetch|NetworkError|Load failed/i.test(msg)) return 'No connection to the server. Check the internet and try again.';
+    if (/Failed to fetch|NetworkError|Load failed|did not answer in time/i.test(msg)) return 'No connection to the server. Check the internet and try again.';
     return msg;
   }
 

@@ -8,8 +8,30 @@
   }
 
   function createSupabaseApi(url, key) {
+    // Give up on a request that hangs, so the page shows an error instead of
+    // loading forever. Uploads get much longer than other requests.
+    const timedFetch = (input, init) => {
+      const href = typeof input === 'string' ? input : input.url;
+      const method = ((init && init.method) || 'GET').toUpperCase();
+      const isUpload = /\/storage\/v1\/object\//.test(href) && method !== 'GET';
+      const ms = isUpload ? 10 * 60 * 1000 : 30 * 1000;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), ms);
+      if (init && init.signal) init.signal.addEventListener('abort', () => ctrl.abort());
+      return fetch(input, { ...init, signal: ctrl.signal })
+        .catch((e) => { throw e.name === 'AbortError' ? new Error('The server did not answer in time') : e; })
+        .finally(() => clearTimeout(timer));
+    };
+
     const sb = window.supabase.createClient(url, key, {
-      auth: { persistSession: true, autoRefreshToken: true },
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        // The default cross-tab lock can deadlock and leave the page loading
+        // forever; the app does not need it.
+        lock: async (name, acquireTimeout, fn) => fn(),
+      },
+      global: { fetch: timedFetch },
     });
     const SIGNED_URL_SECONDS = 60 * 60;
 
