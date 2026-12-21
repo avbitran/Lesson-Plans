@@ -35,7 +35,7 @@
   }
 
   function mount(...nodes) {
-    root.replaceChildren(...nodes);
+    root.replaceChildren(...nodes.flat(Infinity).filter((n) => n != null && n !== false));
     window.scrollTo(0, 0);
     const first = root.querySelector('[autofocus]');
     if (first && window.matchMedia('(pointer: fine)').matches) first.focus();
