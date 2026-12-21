@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#1f4e79">
   <meta name="description" content="Practise for the COBE: watch a video, record your answer, get feedback from your teacher.">
   <title>COBE Practice</title>
-  <link rel="stylesheet" href="styles.css?v=202612211158">
+  <link rel="stylesheet" href="styles.css?v=202612211209">
 </head>
 <body>
   <main id="app" aria-live="polite">
@@ -14,17 +14,17 @@
     <noscript>This app needs JavaScript. Please turn it on in your browser.</noscript>
   </main>
 
-  <script src="config.js?v=202612211158"></script>
-  <script src="js/recorder.js?v=202612211158"></script>
-  <script src="js/api-local.js?v=202612211158"></script>
-  <script src="js/api-supabase.js?v=202612211158"></script>
+  <script src="config.js?v=202612211209"></script>
+  <script src="js/recorder.js?v=202612211209"></script>
+  <script src="js/api-local.js?v=202612211209"></script>
+  <script src="js/api-supabase.js?v=202612211209"></script>
   <script>
     // Load the Supabase library only when the app is connected to Supabase.
     (function () {
       var cfg = window.COBE_CONFIG || {};
       function loadApp() {
         var s = document.createElement('script');
-        s.src = 'js/app.js?v=202612211158';
+        s.src = 'js/app.js?v=202612211209';
         document.body.appendChild(s);
       }
       if (cfg.supabaseUrl && cfg.supabaseAnonKey) {

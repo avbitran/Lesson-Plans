@@ -277,3 +277,14 @@ a.card.row-link:hover, .class-card:hover { border-color: var(--primary); }
 .recorder { gap: 12px; }
 .btn-record { min-width: 200px; }
 .rec-label.paused { color: var(--muted); }
+
+.media-block { display: flex; flex-direction: column; gap: 6px; }
+.media-tag {
+  align-self: flex-start; background: var(--accent); color: #1b2430; font-weight: 700; font-size: 0.8rem;
+  padding: 2px 10px; border-radius: 6px;
+}
+.media-cover { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.65); }
+
+.clip-box { border: 1.5px dashed var(--border); border-radius: 10px; padding: 12px 14px; margin: 0; }
+.clip-box legend { font-weight: 600; font-size: 0.95rem; padding: 0 6px; }
+select { width: 100%; font: inherit; color: var(--text); background: var(--surface); border: 1.5px solid var(--border); border-radius: 10px; padding: 10px 12px; }

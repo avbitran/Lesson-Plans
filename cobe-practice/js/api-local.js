@@ -91,6 +91,7 @@
       test: { id: t.id, title: t.title, instructions: t.instructions, allow_retry: t.allow_retry },
       questions: db.questions.filter((q) => q.test_id === t.id).sort(sortQ).map((q) => ({
         id: q.id, position: q.position, video_path: q.video_path,
+        clip_path: q.clip_path || null, clip_url: q.clip_url || null,
         video_url: q.video_url, max_plays: q.max_plays, prep_seconds: q.prep_seconds,
         answer_seconds: q.answer_seconds,
       })),
@@ -163,6 +164,7 @@
         const fields = {
           test_id: q.test_id, position: q.position, label: q.label || '',
           video_path: q.video_path || null, video_url: q.video_url || null,
+          clip_path: q.clip_path || null, clip_url: q.clip_url || null, clip_label: q.clip_label || '',
           max_plays: q.max_plays, prep_seconds: q.prep_seconds, answer_seconds: q.answer_seconds,
         };
         if (q.id) {
@@ -174,6 +176,7 @@
       },
       async deleteQuestion(q) {
         if (q.video_path) await delFile(q.video_path);
+        if (q.clip_path && !load().questions.some((x) => x.id !== q.id && x.clip_path === q.clip_path)) await delFile(q.clip_path);
         const db = load();
         for (const a of db.answers.filter((x) => x.question_id === q.id)) await delFile(a.audio_path);
         db.answers = db.answers.filter((a) => a.question_id !== q.id);
@@ -190,6 +193,9 @@
         return path;
       },
       async deleteVideo(path) { if (path) await delFile(path); },
+      async deleteClipIfUnused(testId, path) {
+        if (path && !load().questions.some((x) => x.test_id === testId && x.clip_path === path)) await delFile(path);
+      },
       videoUrl: fileUrl,
 
       // ---------- submissions (teacher side) ----------

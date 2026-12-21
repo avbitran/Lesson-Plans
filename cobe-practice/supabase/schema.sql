@@ -59,6 +59,9 @@ create table if not exists public.questions (
   label          text not null default '',  -- teacher-only name, e.g. the video file name
   video_path     text,          -- file in the "videos" bucket
   video_url      text,          -- or an external link (mp4 / YouTube)
+  clip_path      text,          -- optional extra video shown above the question (e.g. COBE Part C)
+  clip_url       text,
+  clip_label     text not null default '',
   max_plays      int  not null default 2   check (max_plays between 0 and 10),   -- 0 = unlimited
   prep_seconds   int  not null default 15  check (prep_seconds between 0 and 600),
   answer_seconds int  not null default 120 check (answer_seconds between 10 and 900),
@@ -91,6 +94,11 @@ create table if not exists public.answers (
   created_at       timestamptz not null default now(),
   unique (submission_id, question_id)
 );
+
+-- Projects created before clips existed get the columns here.
+alter table public.questions add column if not exists clip_path text;
+alter table public.questions add column if not exists clip_url text;
+alter table public.questions add column if not exists clip_label text not null default '';
 
 create index if not exists tests_class_idx        on public.tests (class_id);
 create index if not exists questions_test_idx     on public.questions (test_id, position);
@@ -199,6 +207,7 @@ as $$
       select json_agg(json_build_object(
                'id', q.id, 'position', q.position,
                'video_path', q.video_path, 'video_url', q.video_url,
+               'clip_path', q.clip_path, 'clip_url', q.clip_url,
                'max_plays', q.max_plays, 'prep_seconds', q.prep_seconds, 'answer_seconds', q.answer_seconds
              ) order by q.position, q.created_at)
       from public.questions q where q.test_id = t.id

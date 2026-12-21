@@ -8,7 +8,7 @@ A small web app for COBE practice. Students open it on a phone or PC, watch your
 
 1. Create a **class**. It gets a 6-character class code, e.g. `K7QM3X`.
 2. Create a **test** in the class and upload its videos (several at once is fine; they are ordered by file name, e.g. `Q1-Q2` before `Q3-Q4`).
-3. For each video set the answer time limit.
+3. For each video set the answer time limit. A video can also get a **clip** shown above it (for COBE Part C: add the clip to the first question, then choose "A clip already in this test" for the second, so it is stored once).
 4. Click **▶ Preview as student** to try the test exactly as students will see it (nothing is saved), then click **Open to students**.
 5. Under **Student answers**, listen to each recording, write comments, a general note and a grade, tick **Show to the student**, and save.
 
@@ -52,11 +52,16 @@ Netlify or Cloudflare Pages also work: just publish the `cobe-practice` folder.
 
 Open the app, click **Teacher**, then **Create a teacher account**. The database accepts only this first account (no email confirmation needed) and refuses any later sign-up, so nobody else can create a teacher account.
 
-## Limits of the free Supabase plan
+## Where files are stored, and the limits
 
-- **Storage: 1 GB in total.** A 2-minute spoken answer is about 0.5–1 MB, so you have room for roughly 1,000 answers plus your videos. Delete old submissions (or whole tests) when you no longer need them; their recordings are removed too.
-- **Videos: 50 MB per file.** COBE clips are much smaller (the sample clip is 5 MB). Use MP4 (H.264), which plays on every phone.
+Everything lives in your Supabase project: test videos and clips in the `videos` storage bucket, student recordings in the `recordings` bucket, and classes, tests, names and feedback in the database. On the free plan:
+
+- **Storage: 1 GB in total.** A 2-minute spoken answer is about 0.7 MB, so you have room for roughly 1,000 answers plus your videos. Delete old submissions (or whole tests) when you no longer need them; their recordings are removed too.
+- **Download traffic ("egress"): 5 GB a month.** Every time a student loads a video, its size counts. 30 students × a test with 20 MB of video ≈ 0.6 GB. Long clips add up fast, so use **YouTube links for long clips** (they cost no storage or traffic) and upload only the short question videos.
+- **Videos: 50 MB per file.** Use MP4 (H.264), which plays on every phone.
 - **Projects pause after a week with no activity.** Unpause the project from the Supabase dashboard before using the app after a break.
+
+The free plan is never billed: if you go over a limit, Supabase warns you and may restrict the project until the next month or until you upgrade (Pro is $25/month with 100 GB storage and 250 GB traffic).
 
 ## Good to know
 

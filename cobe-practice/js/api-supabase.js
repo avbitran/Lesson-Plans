@@ -92,7 +92,7 @@
         const subs = await this.listSubmissions(id);
         for (const s of subs) await this.deleteSubmission(s.id);
         const qs = await this.listQuestions(id);
-        const videos = qs.map((q) => q.video_path).filter(Boolean);
+        const videos = [...new Set(qs.flatMap((q) => [q.video_path, q.clip_path]).filter(Boolean))];
         if (videos.length) await sb.storage.from('videos').remove(videos);
         ok(await sb.from('tests').delete().eq('id', id));
       },
@@ -106,14 +106,22 @@
         const row = {
           test_id: q.test_id, position: q.position, label: q.label || '',
           video_path: q.video_path || null, video_url: q.video_url || null,
+          clip_path: q.clip_path || null, clip_url: q.clip_url || null, clip_label: q.clip_label || '',
           max_plays: q.max_plays, prep_seconds: q.prep_seconds, answer_seconds: q.answer_seconds,
         };
         if (q.id) return ok(await sb.from('questions').update(row).eq('id', q.id).select().single());
         return ok(await sb.from('questions').insert(row).select().single());
       },
       async deleteQuestion(q) {
-        if (q.video_path) await sb.storage.from('videos').remove([q.video_path]);
         ok(await sb.from('questions').delete().eq('id', q.id));
+        if (q.video_path) await sb.storage.from('videos').remove([q.video_path]);
+        await this.deleteClipIfUnused(q.test_id, q.clip_path);
+      },
+      // A clip can be shared by several questions; remove the file only when none uses it.
+      async deleteClipIfUnused(testId, path) {
+        if (!path) return;
+        const users = ok(await sb.from('questions').select('id').eq('test_id', testId).eq('clip_path', path));
+        if (!users.length) await sb.storage.from('videos').remove([path]);
       },
       async reorderQuestions(ids) {
         for (let i = 0; i < ids.length; i++) {

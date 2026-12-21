@@ -269,6 +269,42 @@
   // Student: take a test
   // ---------------------------------------------------------------------------
 
+  // A video (uploaded file, direct link or YouTube) that can be locked while
+  // the student records. Returns { el, lock(bool) }.
+  async function lockableMedia(path, url, title, isLocked, onEnd) {
+    const yt = url && youtubeId(url);
+    if (yt) {
+      const frame = h('iframe', {
+        src: `https://www.youtube-nocookie.com/embed/${yt}?rel=0&modestbranding=1&playsinline=1&enablejsapi=1`,
+        title, allow: 'autoplay; encrypted-media; picture-in-picture', allowfullscreen: true,
+      });
+      const cover = h('div', { class: 'media-cover', hidden: true });
+      return {
+        el: h('div', { class: 'video-frame' }, frame, cover),
+        lock(locked) {
+          cover.hidden = !locked;
+          if (locked && frame.contentWindow) {
+            frame.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }), '*');
+          }
+        },
+      };
+    }
+    let src = null;
+    try { src = path ? await api.videoUrl(path) : url; } catch (e) { /* shown below */ }
+    if (!src) return { el: notice('error', 'The video could not be loaded. Tell your teacher.'), lock() {} };
+    const video = h('video', { src, controls: true, playsinline: true, 'webkit-playsinline': true, preload: 'auto', controlslist: 'nodownload', class: 'video-el', title });
+    video.addEventListener('play', () => { if (isLocked()) video.pause(); });
+    onEnd(() => { video.pause(); video.removeAttribute('src'); video.load(); });
+    return {
+      el: h('div', { class: 'video-frame' }, video),
+      lock(locked) {
+        if (locked) video.pause();
+        video.controls = !locked;
+        video.classList.toggle('locked', locked);
+      },
+    };
+  }
+
   // preview = { test, questions } when the teacher tries a test: same screens,
   // nothing is sent to the server.
   async function viewTake(subId, preview) {
@@ -396,36 +432,21 @@
       const q = s.questions[idx];
       const limit = q.answer_seconds;
 
-      // Video: free to replay, but locked while recording so its sound
-      // does not end up in the answer.
-      let video = null;
-      let media;
+      // Videos (an optional clip, then the question): free to replay, but
+      // locked while recording so their sound does not end up in the answer.
       const lockNote = h('div', { class: 'video-lock', hidden: true }, 'The video is paused while you record. Pause or stop the recording to watch it again.');
-      const yt = q.video_url && youtubeId(q.video_url);
-      if (q.video_path || (q.video_url && !yt)) {
-        let src = null;
-        try { src = q.video_path ? await api.videoUrl(q.video_path) : q.video_url; } catch (e) { /* shown below */ }
-        if (src) {
-          video = h('video', { src, controls: true, playsinline: true, 'webkit-playsinline': true, preload: 'auto', controlslist: 'nodownload', class: 'video-el' });
-          video.addEventListener('play', () => { if (state === 'recording') video.pause(); });
-          onStepEnd(() => { video.pause(); video.removeAttribute('src'); video.load(); });
-          media = h('div', { class: 'video-frame' }, video);
-        } else {
-          media = notice('error', 'The video could not be loaded. Tell your teacher.');
-        }
-      } else if (yt) {
-        media = h('div', { class: 'video-frame' },
-          h('iframe', {
-            src: `https://www.youtube-nocookie.com/embed/${yt}?rel=0&modestbranding=1&playsinline=1`,
-            title: 'Question video', allow: 'autoplay; encrypted-media; picture-in-picture', allowfullscreen: true,
-          }));
-      }
+      const clip = (q.clip_path || q.clip_url)
+        ? await lockableMedia(q.clip_path, q.clip_url, 'Clip', () => state === 'recording', onStepEnd) : null;
+      const main = (q.video_path || q.video_url)
+        ? await lockableMedia(q.video_path, q.video_url, 'Question video', () => state === 'recording', onStepEnd) : null;
+      const medias = [clip, main].filter(Boolean);
+      const media = clip
+        ? [h('div', { class: 'media-block' }, h('span', { class: 'media-tag' }, 'Clip'), clip.el),
+          main ? h('div', { class: 'media-block' }, h('span', { class: 'media-tag' }, `Question ${idx + 1}`), main.el) : null]
+        : main && main.el;
       const setVideoLocked = (locked) => {
-        if (!video) return;
-        if (locked) video.pause();
-        video.controls = !locked;
-        video.classList.toggle('locked', locked);
-        lockNote.hidden = !locked;
+        medias.forEach((m) => m.lock(locked));
+        lockNote.hidden = !locked || medias.length === 0;
       };
 
       // Recorder state machine: idle → recording ⇄ paused → done → (submit)
@@ -930,7 +951,8 @@
       const summary = [
         q.video_url ? (youtubeId(q.video_url) ? 'YouTube link' : 'Video link') : 'Uploaded video',
         `up to ${fmtTime(q.answer_seconds)} to answer`,
-      ].join(' · ');
+        (q.clip_path || q.clip_url) ? `with clip: ${q.clip_label || 'clip'}` : null,
+      ].filter(Boolean).join(' · ');
       const move = async (dir) => {
         const ids = questions.map((x) => x.id);
         const j = i + dir;
@@ -951,7 +973,7 @@
               class: 'btn btn-secondary btn-small', type: 'button',
               onclick: () => {
                 if (editorSlot.firstChild) editorSlot.replaceChildren();
-                else editorSlot.replaceChildren(videoEditor(q, () => editorSlot.replaceChildren()));
+                else editorSlot.replaceChildren(videoEditor(q, () => editorSlot.replaceChildren(), questions));
               },
             }, 'Edit'),
             h('button', {
@@ -1061,7 +1083,79 @@
     return form;
   }
 
-  function videoEditor(q, close) {
+  // Distinct clips used in a test, so a clip can be shared by several questions.
+  function clipsInTest(questions) {
+    const seen = new Map();
+    questions.forEach((x, i) => {
+      const key = x.clip_path || x.clip_url;
+      if (key && !seen.has(key)) {
+        seen.set(key, { key, clip_path: x.clip_path || null, clip_url: x.clip_url || null, clip_label: x.clip_label || '', firstVideo: i + 1 });
+      }
+    });
+    return [...seen.values()];
+  }
+
+  function clipSection(q, questions) {
+    const id = q.id;
+    const clips = clipsInTest(questions);
+    const currentKey = q.clip_path || q.clip_url || '';
+    const mode = currentKey ? 'existing' : 'none';
+    const radio = (v, text) => {
+      const input = h('input', { type: 'radio', name: `clip-${id}`, value: v, checked: v === mode });
+      return { input, label: h('label', null, input, text) };
+    };
+    const rNone = radio('none', 'No clip');
+    const rExisting = clips.length ? radio('existing', 'A clip already in this test') : null;
+    const rUpload = radio('upload', 'Upload a clip');
+    const rLink = radio('link', 'Clip link (YouTube or .mp4)');
+    const radios = [rNone, rExisting, rUpload, rLink].filter(Boolean);
+
+    const select = h('select', { id: `clip-sel-${id}` }, clips.map((c) => h('option', { value: c.key, selected: c.key === currentKey },
+      `${c.clip_label || (c.clip_url ? c.clip_url : 'Clip')} — used with video ${c.firstVideo}`)));
+    const file = h('input', { type: 'file', accept: 'video/*', id: `clip-file-${id}` });
+    const url = h('input', { type: 'url', id: `clip-url-${id}`, placeholder: 'https://www.youtube.com/watch?v=…' });
+    const panels = {
+      existing: h('div', { class: 'stack' }, select),
+      upload: h('div', { class: 'stack' }, file, h('p', { class: 'muted small' }, `Up to ${MAX_VIDEO_MB} MB. For long clips a YouTube link saves storage.`)),
+      link: h('div', { class: 'stack' }, url),
+    };
+    const sync = () => {
+      const v = radios.find((x) => x.input.checked).input.value;
+      Object.entries(panels).forEach(([k, el]) => { el.hidden = k !== v; });
+    };
+    radios.forEach((x) => x.input.addEventListener('change', sync));
+    sync();
+
+    return {
+      el: h('fieldset', { class: 'stack clip-box' },
+        h('legend', null, 'Clip shown above this question (optional)'),
+        h('p', { class: 'muted small' }, 'For COBE Part C: add the clip to the first question, then pick “A clip already in this test” for the next one.'),
+        h('div', { class: 'radio-row' }, radios.map((x) => x.label)),
+        panels.existing, panels.upload, panels.link),
+      // Returns the clip fields to save, uploading a new file if needed.
+      async values(setStatus) {
+        const v = radios.find((x) => x.input.checked).input.value;
+        if (v === 'none') return { clip_path: null, clip_url: null, clip_label: '' };
+        if (v === 'existing') {
+          const c = clips.find((x) => x.key === select.value);
+          return { clip_path: c.clip_path, clip_url: c.clip_url, clip_label: c.clip_label };
+        }
+        if (v === 'link') {
+          const u = url.value.trim();
+          if (!/^https:\/\//i.test(u)) throw new Error('The clip link must start with https://');
+          return { clip_path: null, clip_url: u, clip_label: youtubeId(u) ? 'YouTube clip' : 'Clip link' };
+        }
+        const f = file.files[0];
+        if (!f) throw new Error('Choose a clip file, or pick “No clip”.');
+        if (f.size > MAX_VIDEO_MB * 1024 * 1024) throw new Error(`The clip is larger than ${MAX_VIDEO_MB} MB. Use a YouTube link instead.`);
+        setStatus('Uploading the clip…');
+        return { clip_path: await api.uploadVideo(f), clip_url: null, clip_label: f.name };
+      },
+    };
+  }
+
+  function videoEditor(q, close, questions) {
+    const clipBox = clipSection(q, questions);
     const name = h('input', { id: `e-name-${q.id}`, value: q.label || '', maxlength: '200', placeholder: 'Only you see this name' });
     const fileInput = h('input', { type: 'file', accept: 'video/*', id: `e-file-${q.id}` });
     const urlInput = h('input', { type: 'url', id: `e-url-${q.id}`, value: q.video_url || '' });
@@ -1094,12 +1188,15 @@
             path = await api.uploadVideo(file);
             url = null;
           }
+          const clipFields = await clipBox.values((t) => { saveBtn.textContent = t; });
+          saveBtn.textContent = 'Saving…';
           await api.saveQuestion({
-            ...q, ...timing.values(),
+            ...q, ...timing.values(), ...clipFields,
             label: name.value.trim() || (file ? file.name : q.label),
             video_path: path, video_url: url,
           });
           if (file && q.video_path) await api.deleteVideo(q.video_path);
+          if (q.clip_path && q.clip_path !== clipFields.clip_path) await api.deleteClipIfUnused(q.test_id, q.clip_path);
           route();
         } catch (err) {
           msg.append(notice('error', errorText(err)));
@@ -1112,6 +1209,7 @@
     q.video_url ? [h('label', { for: urlInput.id }, 'Video link'), urlInput] : null,
     h('label', { for: fileInput.id }, q.video_url ? 'Or replace with an uploaded file' : 'Replace the video (optional)'), fileInput,
     timing.el,
+    clipBox.el,
     msg,
     h('div', { class: 'btn-row' }, saveBtn, h('button', { class: 'btn btn-quiet', type: 'button', onclick: close }, 'Cancel')));
   }
