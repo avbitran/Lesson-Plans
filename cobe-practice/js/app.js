@@ -408,6 +408,10 @@
           h('p', { class: 'small muted' }, 'Your feedback code (write it down):'),
           h('p', { class: 'code-display' }, fmtCode(s.feedback_code))),
         problem ? notice('error', problem) : startBtn,
+        preview ? h('button', {
+          class: 'btn btn-secondary btn-block', type: 'button',
+          onclick: () => { mic = null; nextQuestion(); },
+        }, 'Continue without a microphone (preview only)') : null,
         msg);
     }
 
@@ -502,6 +506,14 @@
         panel.toggleAttribute('data-unsaved', state !== 'idle');
         setVideoLocked(state === 'recording');
 
+        if (state === 'idle' && !mic) {
+          const last = answered.size === total - 1;
+          panel.replaceChildren(
+            h('p', { class: 'muted' }, 'No microphone — recording is skipped in this preview. Students see the Record button here.'),
+            btn('btn-primary btn-block btn-large', last ? 'Finish preview' : 'Next video', () => { answered.add(q.id); nextQuestion(); }));
+          return;
+        }
+
         if (state === 'idle') {
           panel.replaceChildren(
             h('p', { class: 'muted' }, `When you are ready, press Record. You have up to ${fmtTime(limit)}.`),
@@ -586,7 +598,7 @@
           notice('success', 'This is where a student would get their feedback code. Nothing was saved.'),
           h('div', { class: 'stack' }, s.questions.map((q, i) => h('div', { class: 'card stack' },
             h('p', { class: 'eyebrow' }, `Your answer to video ${i + 1}`),
-            previewAnswers[i] ? audioPlayer(URL.createObjectURL(previewAnswers[i].blob)) : h('p', { class: 'muted' }, 'No answer.')))),
+            previewAnswers[i] ? audioPlayer(URL.createObjectURL(previewAnswers[i].blob)) : h('p', { class: 'muted' }, mic ? 'No answer.' : 'Not recorded (no microphone).')))),
           h('a', { class: 'btn btn-primary', href: `#/teacher/test/${preview.test.id}` }, 'Back to the test'));
       }
       shell('Finishing', h('div', { class: 'card' }, loading('Sending your test to the teacher…')));
