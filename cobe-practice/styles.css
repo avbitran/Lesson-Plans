@@ -294,3 +294,5 @@ select { width: 100%; font: inherit; color: var(--text); background: var(--surfa
 .audio-q-title { margin: 0; font-weight: 600; }
 .audio.locked { opacity: 0.4; pointer-events: none; }
 @media (max-width: 560px) { .num-grid.two { grid-template-columns: 1fr; } }
+.stack-tight { display: flex; flex-direction: column; gap: 6px; }
+.rec-time { font-variant-numeric: tabular-nums; font-weight: 600; align-self: center; }

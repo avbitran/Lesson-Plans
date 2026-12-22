@@ -52,17 +52,16 @@ Netlify or Cloudflare Pages also work: just publish the `cobe-practice` folder.
 
 Open the app, click **Teacher**, then **Create a teacher account**. The database accepts only this first account (no email confirmation needed) and refuses any later sign-up, so nobody else can create a teacher account.
 
-## Questions from text (spoken by the app)
+## Spoken questions (AI voice or your own voice)
 
-Under a test's videos, **Add a question from text** turns typed text into a spoken audio question:
+Under a test's videos, **Add a spoken question** makes an audio question in one of two ways:
 
-1. Type the question, pick a voice (American or British, woman or man) and a speed.
-2. Click **Create audio** and listen. Change the text or voice and create it again until it sounds right.
-3. Tick **Also show the text on screen** if students should read it too, then **Add to test**.
+- **Type it — an AI voice reads it out.** Type what the voice says, pick a voice (American or British, woman or man) and a speed, click **Create audio** and listen. The voice is the free [Kokoro](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) model running in your own browser — no account, key or cost. The first time, the browser downloads it (about 90 MB) and keeps it; after that each question takes a few seconds. Use a computer, not a phone.
+- **Record it yourself** with the computer's microphone. Record again as often as you like.
 
-The voice is the free [Kokoro](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) model and it runs in your own browser — no account, key or cost. The first time, the browser downloads it (about 90 MB, from Hugging Face) and keeps it; after that each question takes a few seconds. Use a computer, not a phone, for this. The audio is saved as a small MP3 (about 8 KB per second).
+Either way you can add **Text shown on screen to students**, which does not have to match what is said — like the exam, which shows only part of the question. **Copy the script here** fills it with the AI script so you can shorten it.
 
-You can also upload your own audio files (MP3, M4A, WAV) in **Add videos**, and any question can have text on screen (**Edit** → *Text shown on screen to students*).
+You can also upload your own audio files (MP3, M4A, WAV) in **Add videos**, and any question can have on-screen text (**Edit** → *Text shown on screen to students*).
 
 ## Where files are stored, and the limits
 

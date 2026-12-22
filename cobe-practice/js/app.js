@@ -81,7 +81,7 @@
   }
 
   function isAudioFile(pathOrUrl) {
-    return /\.(mp3|m4a|aac|wav|oga|ogg|opus)(\?|$)/i.test(String(pathOrUrl || ''));
+    return /\.(mp3|m4a|aac|wav|oga|ogg|opus|weba)(\?|$)/i.test(String(pathOrUrl || ''));
   }
 
   function youtubeId(url) {
@@ -297,7 +297,8 @@
     try { src = path ? await api.videoUrl(path) : url; } catch (e) { /* shown below */ }
     if (!src) return { el: notice('error', 'The video could not be loaded. Tell your teacher.'), lock() {} };
     if (isAudioFile(path || url)) {
-      const audio = h('audio', { src, controls: true, preload: 'auto', controlslist: 'nodownload', class: 'audio', title });
+      const audio = audioPlayer(src); // fixes the unknown length of browser-recorded audio
+      audio.preload = 'auto'; audio.title = title; audio.setAttribute('controlslist', 'nodownload');
       audio.addEventListener('play', () => { if (isLocked()) audio.pause(); });
       onEnd(() => { audio.pause(); audio.removeAttribute('src'); audio.load(); });
       const box = h('div', { class: 'card stack audio-q' }, h('p', { class: 'audio-q-title' }, '🔊 Listen to the question'), audio);
@@ -1115,61 +1116,64 @@
     return form;
   }
 
-  // Teacher types a question; the browser turns it into speech (Kokoro voice
-  // model, runs locally) and it is saved as an audio question.
+  // A spoken question: either typed and read out by the AI voice (Kokoro,
+  // runs in this browser) or recorded by the teacher. Either way it can have
+  // its own on-screen text, which need not match what is said.
   function addSpoken(test, questions) {
     const tts = window.COBE.tts;
     const last = questions[questions.length - 1];
     const defaults = last || { answer_seconds: 120 };
-    const text = h('textarea', { id: 'tts-text', rows: '4', placeholder: 'e.g. Habits. Some people say habits are hard to change. Do you agree? Explain why.' });
+    let mode = 'ai';
+    let made = null; // { blob, seconds, ext, script }
+
+    // ---- shared parts
+    const result = h('div', { class: 'stack' });
+    const status = h('div', { class: 'stack' });
+    const msg = h('div');
+    const screenText = h('textarea', { id: 'sp-screen', rows: '3', placeholder: 'Optional. e.g. "Habits — agree or disagree?" Leave empty for no text.' });
+    const label = h('input', { type: 'text', id: 'sp-label', placeholder: 'Optional, only you see it' });
+    const timing = timingInputs('tts', defaults);
+    const saveBtn = h('button', { class: 'btn btn-primary', type: 'submit', disabled: true }, 'Add to test');
+
+    function setMade(m) {
+      made = m;
+      saveBtn.disabled = !m;
+      if (!m) { result.replaceChildren(); screenText.form && screenText.form.removeAttribute('data-unsaved'); return; }
+      const url = URL.createObjectURL(m.blob);
+      cleanup.push(() => URL.revokeObjectURL(url));
+      result.replaceChildren(audioPlayer(url),
+        h('p', { class: 'muted small' }, `${Math.round(m.seconds)} seconds. Listen, then add it to the test.`));
+      form.setAttribute('data-unsaved', '');
+    }
+
+    // ---- AI voice
+    const script = h('textarea', { id: 'tts-text', rows: '4', placeholder: 'What the voice says, e.g. "Habits. Some people say habits are hard to change. Do you agree? Explain why."' });
     const voice = h('select', { id: 'tts-voice' }, ...tts.VOICES.map((v) => h('option', { value: v.id }, v.name)));
     const speed = h('select', { id: 'tts-speed' },
       h('option', { value: '0.85' }, 'Slower'),
       h('option', { value: '1', selected: true }, 'Normal'),
       h('option', { value: '1.1' }, 'Faster'));
     try { const saved = localStorage.getItem('cobe-tts-voice'); if (saved) voice.value = saved; } catch (e) { /* ignore */ }
-    const showText = h('input', { type: 'checkbox', id: 'tts-show' });
-    const label = h('input', { type: 'text', id: 'tts-label', placeholder: 'Optional, only you see it' });
-    const timing = timingInputs('tts', defaults);
-    const status = h('div', { class: 'stack' });
-    const result = h('div', { class: 'stack' });
     const genBtn = h('button', { class: 'btn btn-secondary', type: 'button' }, '🔊 Create audio');
-    const saveBtn = h('button', { class: 'btn btn-primary', type: 'submit', disabled: true }, 'Add to test');
-    let made = null; // { blob, seconds, text }
-
-    function invalidate() {
-      if (!made) return;
-      made = null; saveBtn.disabled = true; result.replaceChildren();
-      text.removeAttribute('data-unsaved');
-    }
-    text.addEventListener('input', invalidate);
-    voice.addEventListener('change', invalidate);
-    speed.addEventListener('change', invalidate);
+    [script, voice, speed].forEach((el) => el.addEventListener(el === script ? 'input' : 'change', () => { if (made) setMade(null); }));
 
     genBtn.addEventListener('click', async () => {
-      const t = text.value.trim();
-      if (!t) { status.replaceChildren(notice('error', 'Type the text to read out first.')); return; }
-      genBtn.disabled = true; saveBtn.disabled = true; result.replaceChildren();
+      const t = script.value.trim();
+      if (!t) { status.replaceChildren(notice('error', 'Type what the voice should say first.')); return; }
+      genBtn.disabled = true; setMade(null);
       const fill = h('span', { style: 'width:0%' });
-      const bar = h('div', { class: 'progress' }, fill);
       const firstTime = !tts.isLoaded();
       status.replaceChildren(h('p', { class: 'muted small' },
-        firstTime ? 'Downloading the voice (about 90 MB, only the first time)…' : 'Creating the audio…'), firstTime ? bar : null);
+        firstTime ? 'Downloading the voice (about 90 MB, only the first time)…' : 'Creating the audio… (a few seconds per sentence)'),
+      firstTime ? h('div', { class: 'progress' }, fill) : null);
       try {
         try { localStorage.setItem('cobe-tts-voice', voice.value); } catch (e) { /* ignore */ }
         const out = await tts.speak(t, voice.value, Number(speed.value), (f) => {
           fill.style.width = `${Math.round(f * 100)}%`;
           if (f >= 1) status.replaceChildren(h('p', { class: 'muted small' }, 'Creating the audio… (a few seconds per sentence)'));
         });
-        made = { ...out, text: t };
-        const url = URL.createObjectURL(out.blob);
-        cleanup.push(() => URL.revokeObjectURL(url));
         status.replaceChildren();
-        result.replaceChildren(
-          h('audio', { src: url, controls: true, class: 'audio' }),
-          h('p', { class: 'muted small' }, `${Math.round(out.seconds)} seconds. Listen, then add it — or change the text or voice and create it again.`));
-        text.setAttribute('data-unsaved', '');
-        saveBtn.disabled = false;
+        setMade({ blob: out.blob, seconds: out.seconds, ext: 'mp3', script: t });
       } catch (err) {
         status.replaceChildren(notice('error', `The audio could not be created: ${errorText(err)}`));
       } finally {
@@ -1177,44 +1181,126 @@
       }
     });
 
-    const msg = h('div');
+    const copyScript = h('button', { class: 'btn btn-quiet btn-small', type: 'button', onclick: () => { screenText.value = script.value.trim(); } }, 'Copy the script here');
+
+    const aiPart = h('div', { class: 'stack' },
+      h('label', { for: 'tts-text' }, 'What the voice says'), script,
+      h('div', { class: 'num-grid two' },
+        h('div', null, h('label', { for: 'tts-voice' }, 'Voice'), voice),
+        h('div', null, h('label', { for: 'tts-speed' }, 'Speed'), speed)),
+      h('div', { class: 'btn-row' }, genBtn));
+
+    // ---- teacher recording
+    let mic = null; let rec = null; let tick = null;
+    const recTime = h('span', { class: 'rec-time' }, '0:00');
+    const meterFill = h('span');
+    const meter = h('div', { class: 'meter' }, meterFill);
+    const recBtn = h('button', { class: 'btn btn-danger btn-record', type: 'button' }, '● Record');
+    const recHint = h('p', { class: 'muted small' }, 'Uses this computer\u2019s microphone. You can record again as many times as you like.');
+
+    function stopTick() { if (tick) { cancelAnimationFrame(tick); tick = null; } }
+    function closeMic() { stopTick(); if (rec) { rec.discard(); rec = null; } if (mic) { mic.close(); mic = null; } }
+    cleanup.push(closeMic);
+
+    recBtn.addEventListener('click', async () => {
+      if (rec) { // stop
+        recBtn.disabled = true;
+        stopTick();
+        try {
+          const out = await rec.stop();
+          rec = null;
+          const ext = /mp4|m4a|aac/.test(out.mime) ? 'm4a' : /ogg/.test(out.mime) ? 'ogg' : 'weba';
+          if (out.duration < 1) throw new Error('The recording is too short.');
+          setMade({ blob: out.blob, seconds: out.duration, ext, script: '' });
+          status.replaceChildren();
+        } catch (err) {
+          status.replaceChildren(notice('error', errorText(err)));
+        } finally {
+          if (mic) { mic.close(); mic = null; }
+          meterFill.style.width = '0%';
+          recBtn.textContent = made ? '● Record again' : '● Record';
+          recBtn.disabled = false;
+        }
+        return;
+      }
+      setMade(null); status.replaceChildren();
+      const problem = C.supportProblem && C.supportProblem();
+      if (problem) { status.replaceChildren(notice('error', problem)); return; }
+      try {
+        mic = await C.openMic();
+        rec = C.startRecording(mic);
+      } catch (err) {
+        closeMic();
+        status.replaceChildren(notice('error', 'The microphone could not be opened. Check that this computer has one and that the browser may use it.'));
+        return;
+      }
+      recBtn.textContent = '■ Stop';
+      const loop = () => {
+        if (!rec) return;
+        const s = Math.floor(rec.elapsed());
+        recTime.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+        meterFill.style.width = `${Math.round(mic.level() * 100)}%`;
+        tick = requestAnimationFrame(loop);
+      };
+      loop();
+    });
+
+    const recPart = h('div', { class: 'stack' },
+      recHint,
+      h('div', { class: 'recorder' }, h('div', { class: 'btn-row' }, recBtn, recTime), meter));
+
+    // ---- mode switch
+    const radio = (v, text) => {
+      const input = h('input', { type: 'radio', name: 'sp-mode', value: v, checked: v === mode });
+      input.addEventListener('change', () => { if (input.checked) setMode(v); });
+      return h('label', { class: 'check' }, input, text);
+    };
+    const copyRow = h('div', { class: 'btn-row' }, copyScript);
+    function setMode(v) {
+      mode = v;
+      closeMic(); setMade(null); status.replaceChildren();
+      recBtn.textContent = '● Record'; recTime.textContent = '0:00';
+      aiPart.hidden = v !== 'ai'; recPart.hidden = v !== 'rec'; copyRow.hidden = v !== 'ai';
+    }
+
     const form = h('form', {
       class: 'card stack',
       onsubmit: async (e) => {
         e.preventDefault();
         if (!made) return;
-        saveBtn.disabled = true; genBtn.disabled = true; saveBtn.textContent = 'Saving…';
+        saveBtn.disabled = true; saveBtn.textContent = 'Saving…';
         try {
-          const name = (label.value.trim() || made.text.slice(0, 40)).replace(/[^\w\- ]+/g, '').trim() || 'question';
-          const file = new File([made.blob], `${name}.mp3`, { type: 'audio/mpeg' });
-          const path = await api.uploadVideo(file);
+          const shown = screenText.value.trim();
+          const name = label.value.trim() || shown.slice(0, 60) || made.script.slice(0, 60) || 'Recorded question';
+          const fileName = `${name.replace(/[^\w\- ]+/g, '').trim().slice(0, 40) || 'question'}.${made.ext}`;
+          const type = made.ext === 'mp3' ? 'audio/mpeg' : made.blob.type || 'audio/webm';
+          const path = await api.uploadVideo(new File([made.blob], fileName, { type }));
           await api.saveQuestion({
-            test_id: test.id, position: questions.length,
-            label: label.value.trim() || made.text.slice(0, 60),
-            video_path: path, video_url: null,
-            screen_text: showText.checked ? made.text : '',
+            test_id: test.id, position: questions.length, label: name,
+            video_path: path, video_url: null, screen_text: shown,
             ...timing.values(),
           });
-          text.removeAttribute('data-unsaved');
+          form.removeAttribute('data-unsaved');
           route();
         } catch (err) {
           msg.replaceChildren(notice('error', `Saving failed: ${errorText(err)}`));
-          saveBtn.disabled = false; genBtn.disabled = false; saveBtn.textContent = 'Add to test';
+          saveBtn.disabled = false; saveBtn.textContent = 'Add to test';
         }
       },
     },
-    h('h2', { class: 'card-title' }, 'Add a question from text'),
-    h('p', { class: 'muted small' }, 'Type the question and the app reads it out with a natural voice. It runs in this browser for free — the first time it downloads the voice, which takes a minute.'),
-    h('label', { for: 'tts-text' }, 'Text to read out'), text,
-    h('div', { class: 'num-grid two' },
-      h('div', null, h('label', { for: 'tts-voice' }, 'Voice'), voice),
-      h('div', null, h('label', { for: 'tts-speed' }, 'Speed'), speed)),
-    h('label', { class: 'check' }, showText, ' Also show the text on screen to students'),
-    h('label', { for: 'tts-label' }, 'Name in your list'), label,
+    h('h2', { class: 'card-title' }, 'Add a spoken question'),
+    h('div', { class: 'stack-tight' },
+      radio('ai', 'Type it — an AI voice reads it out (free, runs in this browser; the first time it downloads the voice, about a minute)'),
+      radio('rec', 'Record it yourself')),
+    aiPart, recPart, status, result,
+    h('label', { for: 'sp-screen' }, 'Text shown on screen to students'),
+    h('p', { class: 'muted small' }, 'Can differ from what is said — like the exam, which shows only part of it.'),
+    screenText, copyRow,
+    h('label', { for: 'sp-label' }, 'Name in your list'), label,
     timing.el,
-    h('div', { class: 'btn-row' }, genBtn),
-    status, result, msg,
+    msg,
     h('div', { class: 'btn-row' }, saveBtn));
+    setMode('ai');
     return form;
   }
 
