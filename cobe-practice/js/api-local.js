@@ -91,7 +91,7 @@
       test: { id: t.id, title: t.title, instructions: t.instructions, allow_retry: t.allow_retry },
       questions: db.questions.filter((q) => q.test_id === t.id).sort(sortQ).map((q) => ({
         id: q.id, position: q.position, video_path: q.video_path,
-        clip_path: q.clip_path || null, clip_url: q.clip_url || null,
+        clip_path: q.clip_path || null, clip_url: q.clip_url || null, screen_text: q.screen_text || '',
         video_url: q.video_url, max_plays: q.max_plays, prep_seconds: q.prep_seconds,
         answer_seconds: q.answer_seconds,
       })),
@@ -165,6 +165,7 @@
           test_id: q.test_id, position: q.position, label: q.label || '',
           video_path: q.video_path || null, video_url: q.video_url || null,
           clip_path: q.clip_path || null, clip_url: q.clip_url || null, clip_label: q.clip_label || '',
+          screen_text: q.screen_text || '',
           max_plays: q.max_plays, prep_seconds: q.prep_seconds, answer_seconds: q.answer_seconds,
         };
         if (q.id) {
@@ -188,7 +189,8 @@
         save(db);
       },
       async uploadVideo(file) {
-        const path = `videos/${uuid()}`;
+        const ext = (file.name.split('.').pop() || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const path = `videos/${uuid()}.${ext}`;
         await putFile(path, file);
         return path;
       },

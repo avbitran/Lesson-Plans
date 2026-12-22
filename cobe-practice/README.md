@@ -52,6 +52,18 @@ Netlify or Cloudflare Pages also work: just publish the `cobe-practice` folder.
 
 Open the app, click **Teacher**, then **Create a teacher account**. The database accepts only this first account (no email confirmation needed) and refuses any later sign-up, so nobody else can create a teacher account.
 
+## Questions from text (spoken by the app)
+
+Under a test's videos, **Add a question from text** turns typed text into a spoken audio question:
+
+1. Type the question, pick a voice (American or British, woman or man) and a speed.
+2. Click **Create audio** and listen. Change the text or voice and create it again until it sounds right.
+3. Tick **Also show the text on screen** if students should read it too, then **Add to test**.
+
+The voice is the free [Kokoro](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) model and it runs in your own browser — no account, key or cost. The first time, the browser downloads it (about 90 MB, from Hugging Face) and keeps it; after that each question takes a few seconds. Use a computer, not a phone, for this. The audio is saved as a small MP3 (about 8 KB per second).
+
+You can also upload your own audio files (MP3, M4A, WAV) in **Add videos**, and any question can have text on screen (**Edit** → *Text shown on screen to students*).
+
 ## Where files are stored, and the limits
 
 Everything lives in your Supabase project: test videos and clips in the `videos` storage bucket, student recordings in the `recordings` bucket, and classes, tests, names and feedback in the database. On the free plan:
@@ -78,6 +90,8 @@ The free plan is never billed: if you go over a limit, Supabase warns you and ma
 | `config.js` | Your Supabase address and public key (empty = demo mode) |
 | `js/app.js` | All screens: student, teacher, feedback |
 | `js/recorder.js` | Microphone, level meter and recording |
+| `js/tts.js` | Text to speech (Kokoro voice, runs in the teacher's browser) |
+| `vendor/` | Bundled libraries: supabase-js, kokoro-js (Apache-2.0), lamejs MP3 encoder (LGPL-3.0) |
 | `js/api-supabase.js` | Saving to Supabase (live mode) |
 | `js/api-local.js` | Saving in the browser (demo mode) |
 | `supabase/schema.sql` | Database tables, security rules and storage setup |

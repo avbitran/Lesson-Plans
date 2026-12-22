@@ -80,6 +80,10 @@
     return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   }
 
+  function isAudioFile(pathOrUrl) {
+    return /\.(mp3|m4a|aac|wav|oga|ogg|opus)(\?|$)/i.test(String(pathOrUrl || ''));
+  }
+
   function youtubeId(url) {
     const m = String(url || '').match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([\w-]{11})/);
     return m ? m[1] : null;
@@ -292,6 +296,19 @@
     let src = null;
     try { src = path ? await api.videoUrl(path) : url; } catch (e) { /* shown below */ }
     if (!src) return { el: notice('error', 'The video could not be loaded. Tell your teacher.'), lock() {} };
+    if (isAudioFile(path || url)) {
+      const audio = h('audio', { src, controls: true, preload: 'auto', controlslist: 'nodownload', class: 'audio', title });
+      audio.addEventListener('play', () => { if (isLocked()) audio.pause(); });
+      onEnd(() => { audio.pause(); audio.removeAttribute('src'); audio.load(); });
+      const box = h('div', { class: 'card stack audio-q' }, h('p', { class: 'audio-q-title' }, '🔊 Listen to the question'), audio);
+      return {
+        el: box,
+        lock(locked) {
+          if (locked) audio.pause();
+          audio.classList.toggle('locked', locked);
+        },
+      };
+    }
     const video = h('video', { src, controls: true, playsinline: true, 'webkit-playsinline': true, preload: 'auto', controlslist: 'nodownload', class: 'video-el', title });
     video.addEventListener('play', () => { if (isLocked()) video.pause(); });
     onEnd(() => { video.pause(); video.removeAttribute('src'); video.load(); });
@@ -438,7 +455,7 @@
 
       // Videos (an optional clip, then the question): free to replay, but
       // locked while recording so their sound does not end up in the answer.
-      const lockNote = h('div', { class: 'video-lock', hidden: true }, 'The video is paused while you record. Pause or stop the recording to watch it again.');
+      const lockNote = h('div', { class: 'video-lock', hidden: true }, 'The video or audio is paused while you record. Pause or stop the recording to play it again.');
       const clip = (q.clip_path || q.clip_url)
         ? await lockableMedia(q.clip_path, q.clip_url, 'Clip', () => state === 'recording', onStepEnd) : null;
       const main = (q.video_path || q.video_url)
@@ -588,7 +605,8 @@
       }
 
       render('idle');
-      shell(`Video ${idx + 1} of ${total}`, media, lockNote, panel);
+      const screenText = q.screen_text ? h('div', { class: 'card question-text' }, q.screen_text) : null;
+      shell(`Question ${idx + 1} of ${total}`, media, screenText, lockNote, panel);
     }
 
     // ----- finish -----
@@ -961,7 +979,8 @@
     const list = h('div', { class: 'stack' });
     questions.forEach((q, i) => {
       const summary = [
-        q.video_url ? (youtubeId(q.video_url) ? 'YouTube link' : 'Video link') : 'Uploaded video',
+        isAudioFile(q.video_path || q.video_url) ? 'Audio' : q.video_url ? (youtubeId(q.video_url) ? 'YouTube link' : 'Video link') : 'Uploaded video',
+        q.screen_text ? 'text on screen' : null,
         `up to ${fmtTime(q.answer_seconds)} to answer`,
         (q.clip_path || q.clip_url) ? `with clip: ${q.clip_label || 'clip'}` : null,
       ].filter(Boolean).join(' · ');
@@ -1004,14 +1023,15 @@
         ? notice('info', 'Add the test videos in the order students should answer them. After each video the student records one answer.')
         : null,
       list,
-      addVideos(test, questions));
+      addVideos(test, questions),
+      addSpoken(test, questions));
   }
 
   // Upload one or more video files at once; each becomes one item of the test.
   function addVideos(test, questions) {
     const last = questions[questions.length - 1];
     const defaults = last || { answer_seconds: 120 };
-    const fileInput = h('input', { type: 'file', accept: 'video/*', multiple: true, id: 'add-files' });
+    const fileInput = h('input', { type: 'file', accept: 'video/*,audio/*', multiple: true, id: 'add-files' });
     const fileList = h('ul', { class: 'file-list small' });
     const timing = timingInputs('add', defaults);
     const msg = h('div');
@@ -1095,6 +1115,109 @@
     return form;
   }
 
+  // Teacher types a question; the browser turns it into speech (Kokoro voice
+  // model, runs locally) and it is saved as an audio question.
+  function addSpoken(test, questions) {
+    const tts = window.COBE.tts;
+    const last = questions[questions.length - 1];
+    const defaults = last || { answer_seconds: 120 };
+    const text = h('textarea', { id: 'tts-text', rows: '4', placeholder: 'e.g. Habits. Some people say habits are hard to change. Do you agree? Explain why.' });
+    const voice = h('select', { id: 'tts-voice' }, ...tts.VOICES.map((v) => h('option', { value: v.id }, v.name)));
+    const speed = h('select', { id: 'tts-speed' },
+      h('option', { value: '0.85' }, 'Slower'),
+      h('option', { value: '1', selected: true }, 'Normal'),
+      h('option', { value: '1.1' }, 'Faster'));
+    try { const saved = localStorage.getItem('cobe-tts-voice'); if (saved) voice.value = saved; } catch (e) { /* ignore */ }
+    const showText = h('input', { type: 'checkbox', id: 'tts-show' });
+    const label = h('input', { type: 'text', id: 'tts-label', placeholder: 'Optional, only you see it' });
+    const timing = timingInputs('tts', defaults);
+    const status = h('div', { class: 'stack' });
+    const result = h('div', { class: 'stack' });
+    const genBtn = h('button', { class: 'btn btn-secondary', type: 'button' }, '🔊 Create audio');
+    const saveBtn = h('button', { class: 'btn btn-primary', type: 'submit', disabled: true }, 'Add to test');
+    let made = null; // { blob, seconds, text }
+
+    function invalidate() {
+      if (!made) return;
+      made = null; saveBtn.disabled = true; result.replaceChildren();
+      text.removeAttribute('data-unsaved');
+    }
+    text.addEventListener('input', invalidate);
+    voice.addEventListener('change', invalidate);
+    speed.addEventListener('change', invalidate);
+
+    genBtn.addEventListener('click', async () => {
+      const t = text.value.trim();
+      if (!t) { status.replaceChildren(notice('error', 'Type the text to read out first.')); return; }
+      genBtn.disabled = true; saveBtn.disabled = true; result.replaceChildren();
+      const fill = h('span', { style: 'width:0%' });
+      const bar = h('div', { class: 'progress' }, fill);
+      const firstTime = !tts.isLoaded();
+      status.replaceChildren(h('p', { class: 'muted small' },
+        firstTime ? 'Downloading the voice (about 90 MB, only the first time)…' : 'Creating the audio…'), firstTime ? bar : null);
+      try {
+        try { localStorage.setItem('cobe-tts-voice', voice.value); } catch (e) { /* ignore */ }
+        const out = await tts.speak(t, voice.value, Number(speed.value), (f) => {
+          fill.style.width = `${Math.round(f * 100)}%`;
+          if (f >= 1) status.replaceChildren(h('p', { class: 'muted small' }, 'Creating the audio… (a few seconds per sentence)'));
+        });
+        made = { ...out, text: t };
+        const url = URL.createObjectURL(out.blob);
+        cleanup.push(() => URL.revokeObjectURL(url));
+        status.replaceChildren();
+        result.replaceChildren(
+          h('audio', { src: url, controls: true, class: 'audio' }),
+          h('p', { class: 'muted small' }, `${Math.round(out.seconds)} seconds. Listen, then add it — or change the text or voice and create it again.`));
+        text.setAttribute('data-unsaved', '');
+        saveBtn.disabled = false;
+      } catch (err) {
+        status.replaceChildren(notice('error', `The audio could not be created: ${errorText(err)}`));
+      } finally {
+        genBtn.disabled = false;
+      }
+    });
+
+    const msg = h('div');
+    const form = h('form', {
+      class: 'card stack',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        if (!made) return;
+        saveBtn.disabled = true; genBtn.disabled = true; saveBtn.textContent = 'Saving…';
+        try {
+          const name = (label.value.trim() || made.text.slice(0, 40)).replace(/[^\w\- ]+/g, '').trim() || 'question';
+          const file = new File([made.blob], `${name}.mp3`, { type: 'audio/mpeg' });
+          const path = await api.uploadVideo(file);
+          await api.saveQuestion({
+            test_id: test.id, position: questions.length,
+            label: label.value.trim() || made.text.slice(0, 60),
+            video_path: path, video_url: null,
+            screen_text: showText.checked ? made.text : '',
+            ...timing.values(),
+          });
+          text.removeAttribute('data-unsaved');
+          route();
+        } catch (err) {
+          msg.replaceChildren(notice('error', `Saving failed: ${errorText(err)}`));
+          saveBtn.disabled = false; genBtn.disabled = false; saveBtn.textContent = 'Add to test';
+        }
+      },
+    },
+    h('h2', { class: 'card-title' }, 'Add a question from text'),
+    h('p', { class: 'muted small' }, 'Type the question and the app reads it out with a natural voice. It runs in this browser for free — the first time it downloads the voice, which takes a minute.'),
+    h('label', { for: 'tts-text' }, 'Text to read out'), text,
+    h('div', { class: 'num-grid two' },
+      h('div', null, h('label', { for: 'tts-voice' }, 'Voice'), voice),
+      h('div', null, h('label', { for: 'tts-speed' }, 'Speed'), speed)),
+    h('label', { class: 'check' }, showText, ' Also show the text on screen to students'),
+    h('label', { for: 'tts-label' }, 'Name in your list'), label,
+    timing.el,
+    h('div', { class: 'btn-row' }, genBtn),
+    status, result, msg,
+    h('div', { class: 'btn-row' }, saveBtn));
+    return form;
+  }
+
   // Distinct clips used in a test, so a clip can be shared by several questions.
   function clipsInTest(questions) {
     const seen = new Map();
@@ -1168,6 +1291,8 @@
 
   function videoEditor(q, close, questions) {
     const clipBox = clipSection(q, questions);
+    const screenText = h('textarea', { id: `e-text-${q.id}`, rows: '2', placeholder: 'Optional — e.g. key words, like Alphi shows' });
+    screenText.value = q.screen_text || '';
     const name = h('input', { id: `e-name-${q.id}`, value: q.label || '', maxlength: '200', placeholder: 'Only you see this name' });
     const fileInput = h('input', { type: 'file', accept: 'video/*', id: `e-file-${q.id}` });
     const urlInput = h('input', { type: 'url', id: `e-url-${q.id}`, value: q.video_url || '' });
@@ -1204,6 +1329,7 @@
           saveBtn.textContent = 'Saving…';
           await api.saveQuestion({
             ...q, ...timing.values(), ...clipFields,
+            screen_text: screenText.value.trim(),
             label: name.value.trim() || (file ? file.name : q.label),
             video_path: path, video_url: url,
           });
@@ -1220,6 +1346,7 @@
     h('label', { for: name.id }, 'Name'), name,
     q.video_url ? [h('label', { for: urlInput.id }, 'Video link'), urlInput] : null,
     h('label', { for: fileInput.id }, q.video_url ? 'Or replace with an uploaded file' : 'Replace the video (optional)'), fileInput,
+    h('label', { for: screenText.id }, 'Text shown on screen to students'), screenText,
     timing.el,
     clipBox.el,
     msg,

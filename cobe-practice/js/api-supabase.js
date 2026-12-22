@@ -107,6 +107,7 @@
           test_id: q.test_id, position: q.position, label: q.label || '',
           video_path: q.video_path || null, video_url: q.video_url || null,
           clip_path: q.clip_path || null, clip_url: q.clip_url || null, clip_label: q.clip_label || '',
+          screen_text: q.screen_text || '',
           max_plays: q.max_plays, prep_seconds: q.prep_seconds, answer_seconds: q.answer_seconds,
         };
         if (q.id) return ok(await sb.from('questions').update(row).eq('id', q.id).select().single());

@@ -62,6 +62,7 @@ create table if not exists public.questions (
   clip_path      text,          -- optional extra video shown above the question (e.g. COBE Part C)
   clip_url       text,
   clip_label     text not null default '',
+  screen_text    text not null default '',  -- optional text shown to students (e.g. for audio questions)
   max_plays      int  not null default 2   check (max_plays between 0 and 10),   -- 0 = unlimited
   prep_seconds   int  not null default 15  check (prep_seconds between 0 and 600),
   answer_seconds int  not null default 120 check (answer_seconds between 10 and 900),
@@ -99,6 +100,7 @@ create table if not exists public.answers (
 alter table public.questions add column if not exists clip_path text;
 alter table public.questions add column if not exists clip_url text;
 alter table public.questions add column if not exists clip_label text not null default '';
+alter table public.questions add column if not exists screen_text text not null default '';
 
 create index if not exists tests_class_idx        on public.tests (class_id);
 create index if not exists questions_test_idx     on public.questions (test_id, position);
@@ -208,6 +210,7 @@ as $$
                'id', q.id, 'position', q.position,
                'video_path', q.video_path, 'video_url', q.video_url,
                'clip_path', q.clip_path, 'clip_url', q.clip_url,
+               'screen_text', q.screen_text,
                'max_plays', q.max_plays, 'prep_seconds', q.prep_seconds, 'answer_seconds', q.answer_seconds
              ) order by q.position, q.created_at)
       from public.questions q where q.test_id = t.id
